@@ -18,7 +18,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#else
+#elif !defined(__SWITCH__)
 #include <sys/utsname.h>
 #endif
 
@@ -53,6 +53,8 @@ std::string os_name() {
     char text[96];
     std::snprintf(text, sizeof text, "Windows %lu.%lu build %lu", v.major, v.minor, v.build);
     return text;
+#elif defined(__SWITCH__)
+    return "Nintendo Switch (Horizon OS)";
 #else
     utsname u{};
     if (uname(&u) != 0) return SDL_GetPlatform();

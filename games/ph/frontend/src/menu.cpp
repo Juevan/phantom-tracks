@@ -112,7 +112,7 @@ Menu::Geometry Menu::geometry(const MenuState& s, float win_w, float win_h, floa
         int chosen = 0;
         for (int i = 0; i < 4; i++)
             if (s.gpu && kScales[i] == s.scale) chosen = i + 1;
-        r[kResolution] = {"Resolution", {"1x", "2x", "4x", "6x", "8x"}, chosen, {!s.gpu, s.gpu, s.gpu, s.gpu, s.gpu}, {}, {}};
+        r[kResolution] = {"Resolution", {"1x", "2x", "4x", "6x", "8x"}, chosen, {true, s.gpu, s.gpu, s.gpu, s.gpu}, {}, {}};
     }
     const bool gl = s.gpu && !s.compute;  // texture filtering is only implemented by the classic OpenGL renderer
     r[kTextures] = {"3D textures (GPU)", {"Pixels", "Smooth", "Sharp", "xBR"}, gl ? s.textures : 0, {true, gl, gl, gl}, {}, {}};
@@ -309,8 +309,8 @@ MenuResult Menu::choose(int row, int choice, MenuState& s) {
             s.compute = choice == 2;
             break;
         case kResolution:
-            if (!s.gpu || choice == 0) return MenuResult::None;  // (1x is the software renderer's)
-            s.scale = kScales[choice - 1];
+            if (!s.gpu) return MenuResult::None;
+            s.scale = choice == 0 ? 1 : kScales[choice - 1];
             break;
         case kTextures:
             if (choice != 0 && (!s.gpu || s.compute)) return MenuResult::None;

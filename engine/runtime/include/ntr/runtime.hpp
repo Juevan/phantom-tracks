@@ -161,6 +161,9 @@ struct RuntimeOptions {
     VideoSettings video;
 };
 
+using LogSink = void (*)(const char* text, size_t size);
+void set_log_sink(LogSink sink);
+
 class Runtime {
 public:
     virtual ~Runtime() = default;

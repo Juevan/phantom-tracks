@@ -9,6 +9,10 @@
 #include <deque>
 #include <fstream>
 #include <mutex>
+#ifdef __SWITCH__
+#include <condition_variable>
+#include <thread>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -44,6 +48,25 @@ struct State {
     bool cutscene = false;
     std::chrono::steady_clock::time_point since{};
     uint64_t frame_no = 0;
+#ifdef __SWITCH__
+    std::mutex io_mutex;
+    std::condition_variable io_cv;
+    std::thread writer;
+    fs::path pending_path;
+    std::string pending_content;
+    bool has_pending = false;
+    bool io_busy = false;
+    bool stopping = false;
+
+    ~State() {
+        {
+            std::lock_guard<std::mutex> io_lock(io_mutex);
+            stopping = true;
+        }
+        io_cv.notify_all();
+        if (writer.joinable()) writer.join();
+    }
+#endif
 };
 
 State& state() {
@@ -58,30 +81,84 @@ std::string clock_text() {
     return text;
 }
 
-// perf.txt, whole (the caller holds the mutex).
-void write_locked(State& s) {
-    if (s.path.empty()) return;
-    const fs::path tmp = s.path.string() + ".tmp";
+std::string build_content_locked(const State& s) {
+    std::string out;
+    out.reserve(4096);
+    out += "Frame timing, one line a second (the last " + std::to_string(kLinesKept) + " seconds of play).\n";
+    out += s.about;
+    out += "\nTimes in ms, average/worst over the second: game = the game's code, render = melonDS drawing on the CPU\n"
+           "(only with the Performance log on), draw = the final picture, swap = handing it to the GPU (long: the GPU\n"
+           "is behind), wait = time left before the next frame. late = frames that missed their time. audio = sound\n"
+           "queued (ms, its lowest), dropped = sound thrown away (behind), dry = new sound found the queue empty (the\n"
+           "output may have run out: crackles). cutscene = the game's HUD was gone most of the second.\n\n";
+    for (const std::string& l : s.lines) {
+        out += l;
+        out.push_back('\n');
+    }
+    return out;
+}
+
+void write_disk_file(const fs::path& path, const std::string& content) {
+    if (path.empty()) return;
+    const fs::path tmp = path.string() + ".tmp";
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) return;
-        f << "Frame timing, one line a second (the last " << kLinesKept << " seconds of play).\n"
-          << s.about << "\n"
-          << "Times in ms, average/worst over the second: game = the game's code, render = melonDS drawing on the CPU\n"
-          << "(only with the Performance log on), draw = the final picture, swap = handing it to the GPU (long: the GPU\n"
-          << "is behind), wait = time left before the next frame. late = frames that missed their time. audio = sound\n"
-          << "queued (ms, its lowest), dropped = sound thrown away (behind), dry = new sound found the queue empty (the\n"
-          << "output may have run out: crackles). cutscene = the game's HUD was gone most of the second.\n\n";
-        for (const std::string& l : s.lines) f << l << "\n";
+        f.write(content.data(), static_cast<std::streamsize>(content.size()));
         if (!f.flush()) return;
     }
     std::error_code ec;
-    fs::rename(tmp, s.path, ec);
+    fs::rename(tmp, path, ec);
     if (ec) {  // (Windows: an existing file may refuse the rename)
-        fs::remove(s.path, ec);
-        fs::rename(tmp, s.path, ec);
+        fs::remove(path, ec);
+        fs::rename(tmp, path, ec);
     }
+}
+
+#ifdef __SWITCH__
+void ensure_writer_locked(State& s) {
+    if (s.writer.joinable() || s.stopping) return;
+    s.writer = std::thread([&s]() {
+        for (;;) {
+            fs::path path;
+            std::string content;
+            {
+                std::unique_lock<std::mutex> io_lock(s.io_mutex);
+                s.io_cv.wait(io_lock, [&s]() { return s.has_pending || s.stopping; });
+                if (!s.has_pending && s.stopping) break;
+                path = std::move(s.pending_path);
+                content = std::move(s.pending_content);
+                s.has_pending = false;
+                s.io_busy = true;
+            }
+            write_disk_file(path, content);
+            {
+                std::lock_guard<std::mutex> io_lock(s.io_mutex);
+                s.io_busy = false;
+            }
+            s.io_cv.notify_all();
+        }
+    });
+}
+#endif
+
+// perf.txt, whole (the caller holds s.mutex).
+void write_locked(State& s) {
+    if (s.path.empty()) return;
+    std::string content = build_content_locked(s);
     s.lines_since_write = 0;
+#ifdef __SWITCH__
+    {
+        std::lock_guard<std::mutex> io_lock(s.io_mutex);
+        ensure_writer_locked(s);
+        s.pending_path = s.path;
+        s.pending_content = std::move(content);
+        s.has_pending = true;
+    }
+    s.io_cv.notify_all();
+#else
+    write_disk_file(s.path, content);
+#endif
 }
 
 void reset_second(State& s) {
@@ -178,8 +255,14 @@ void frame(const Frame& f) {
 
 void flush() {
     State& s = state();
-    std::lock_guard<std::mutex> lock(s.mutex);
-    if (!s.lines.empty()) write_locked(s);
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (!s.lines.empty()) write_locked(s);
+    }
+#ifdef __SWITCH__
+    std::unique_lock<std::mutex> io_lock(s.io_mutex);
+    s.io_cv.wait(io_lock, [&s]() { return (!s.has_pending && !s.io_busy) || s.stopping; });
+#endif
 }
 
 }  // namespace ntr::perf

@@ -1,0 +1,7 @@
+FROM devkitpro/devkita64:latest
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ninja-build python3 python3-pil \
+ && rm -rf /var/lib/apt/lists/* \
+ && (dkp-pacman -Syu --noconfirm switch-mesa switch-libdrm_nouveau switch-pkg-config || \
+     pacman -Syu --noconfirm switch-mesa switch-libdrm_nouveau switch-pkg-config)

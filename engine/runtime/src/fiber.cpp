@@ -46,8 +46,8 @@ void fiber_destroy(Fiber* f) {
 
 }  // namespace ntr
 
-#elif (defined(__ANDROID__) || defined(__APPLE__)) && defined(__aarch64__)
-// Android and macOS (Apple Silicon) have no working makecontext/swapcontext: use our own ARM64 context switch.
+#elif (defined(__ANDROID__) || defined(__APPLE__) || defined(__SWITCH__)) && defined(__aarch64__)
+// Android, macOS (Apple Silicon) and Switch have no working makecontext/swapcontext: use our own ARM64 context switch.
 #include <cstdint>
 
 extern "C" void ntr_fiber_swap(void** save_sp, void* new_sp);
@@ -95,6 +95,7 @@ __asm__(
 #else
 __asm__(
     ".text\n"
+    ".p2align 2\n"
     ".global ntr_fiber_swap\n"
     ".type ntr_fiber_swap, %function\n"
     "ntr_fiber_swap:\n"
@@ -126,6 +127,7 @@ __asm__(
     "  ret\n"
     ".size ntr_fiber_swap, .-ntr_fiber_swap\n"
     // A new fiber's first switch "returns" here with its Fiber in x19.
+    ".p2align 2\n"
     ".global ntr_fiber_start\n"
     ".type ntr_fiber_start, %function\n"
     "ntr_fiber_start:\n"

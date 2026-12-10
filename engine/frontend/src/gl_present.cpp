@@ -231,6 +231,8 @@ void GlPresenter::begin(int width, int height) {
     glUniform1i(u_tex_, 0);
     glUniform1i(u_font_, 1);
     glUniform1i(u_swap_, 0);
+    glBindSampler(0, 0);
+    glBindSampler(1, 0);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
@@ -239,7 +241,7 @@ void GlPresenter::quad(const Rect& r, float u0, float v0, float u1, float v1) {
     const float x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
     const float v[24] = {x0, y0, u0, v0, x1, y0, u1, v0, x1, y1, u1, v1,
                          x0, y0, u0, v0, x1, y1, u1, v1, x0, y1, u0, v1};
-    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof v, v);
+    glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
@@ -620,8 +622,11 @@ void GlPresenter::thumbnail(int slot, int layer, const Rect& where) {
 void GlPresenter::end() {
 #if defined(NTR_GL_DIAGNOSTICS)
     // OpenGL error polling can force driver work on some phones; enable only for diagnosis.
-    for (GLenum e; errors_logged_ < 40 && (e = glGetError()) != GL_NO_ERROR;)
-        std::fprintf(stderr, "video: OpenGL error 0x%04x (%d logged)\n", unsigned(e), ++errors_logged_);
+    for (GLenum e; errors_logged_ < 40 && (e = glGetError()) != GL_NO_ERROR;) {
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "video: OpenGL error 0x%04x (%d logged)\n", unsigned(e), ++errors_logged_);
+        std::fprintf(stderr, "%s", buf);
+    }
 #endif
     glBindVertexArray(0);
     glUseProgram(0);

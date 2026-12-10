@@ -333,6 +333,28 @@ void test_camera_preserved_when_first_object_culled() {
     CHECK(param(out, 0x1C, 0) == 0x2000);     // object 2 still blended
 }
 
+void test_repeated_props_culling_does_not_teleport() {
+    // Identical prop/shadow chunks (same attr/key): when a middle prop leaves frustum, remaining ones match by
+    // proximity rather than greedy earliest-index alignment (PH palm shadows & ST palm trees).
+    const auto a = scene(0, {{1, -0x26000}, {1, -0x1E000}, {1, -0x2C000}});
+    const auto b = scene(0, {{1, -0x26000}, {1, -0x2BF00}});
+    auto out = b;
+    const auto r = ntr::gx::blend(a, b, out, 1, 2);
+    CHECK(!r.cut);
+    CHECK(int32_t(param(out, 0x1C, 0)) == -0x26000);
+    // Second prop stays near -0x2BF80 (halfway between -0x2C000 and -0x2BF00), NOT pulled towards -0x1E000.
+    CHECK(int32_t(param(out, 0x1C, 1)) == -0x2BF80);
+}
+
+void test_far_same_key_cull_and_spawn_snaps() {
+    // One prop exits on the left while another of the same type spawns across the screen (>7 units): must not blend.
+    const auto a = scene(0, {{1, -0x8000}});
+    const auto b = scene(0, {{99, 0}, {1, 0x8000}});
+    auto out = b;
+    ntr::gx::blend(a, b, out, 1, 2);
+    CHECK(int32_t(param(out, 0x1C, 1)) == 0x8000);
+}
+
 }  // namespace
 
 int main() {
@@ -355,6 +377,8 @@ int main() {
     test_repeated_chunks_frustum_shift();
     test_repeated_view_model_first_culled();
     test_camera_preserved_when_first_object_culled();
+    test_repeated_props_culling_does_not_teleport();
+    test_far_same_key_cull_and_spawn_snaps();
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;

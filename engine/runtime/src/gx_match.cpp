@@ -248,12 +248,14 @@ namespace {
 
 // Matrix parameters are 1.19.12 fixed point. A matrix command whose parameters move further than this between two
 // scenes jumped rather than moved (a camera cut, a teleport): it is not blended.
-constexpr int32_t kJumpLinear = 0x800;         // 0.5 in a rotation/scale element
-constexpr int32_t kJumpTranslation = 0x10000;  // 16 units
+constexpr int32_t kJumpLinear = 0x800;              // 0.5 in a rotation/scale element
+constexpr int32_t kJumpTranslation = 0x10000;       // 16 units (camera / texture matrix)
+constexpr int32_t kJumpObjectTranslation = 0x7000;  // 7 units (an object chunk across the scene)
 
 // Whether the matrix command starting at a[ia] / b[ib] jumped. With `outside_3x3`, only the parameters outside its
 // 3x3 part are checked (the translation, and the w column of a 4x4), for when that part is blended as a rotation.
-bool jumped(const std::vector<Entry>& a, size_t ia, const std::vector<Entry>& b, size_t ib, bool outside_3x3 = false) {
+bool jumped(const std::vector<Entry>& a, size_t ia, const std::vector<Entry>& b, size_t ib, bool outside_3x3 = false,
+            int32_t max_translation = kJumpTranslation) {
     const uint8_t op = b[ib].op;
     const int n = entry_count(op);
     for (int k = 0; k < n; k++) {
@@ -263,7 +265,7 @@ bool jumped(const std::vector<Entry>& a, size_t ia, const std::vector<Entry>& b,
         // The translation row: the last three parameters of 4x4 (before w) and 4x3 loads/multiplies, and translate.
         const bool translation = op == 0x1C || ((op == 0x17 || op == 0x19) && k >= 9) ||
                                  ((op == 0x16 || op == 0x18) && k >= 12 && k < 15);
-        if (std::abs(d) > (translation ? kJumpTranslation : kJumpLinear)) return true;
+        if (std::abs(d) > (translation ? max_translation : kJumpLinear)) return true;
     }
     return false;
 }
@@ -495,8 +497,10 @@ Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vecto
             // cameras look better that way, and its jumps are what detects cuts.
             int rows[3];
             Linear linear = Linear::Unsupported;
-            if ((mode[jb] == 1 || mode[jb] == 2) && jb != cam_b && linear_rows(op, rows)) {
-                if (jumped(a, ja, out, jb, /*outside_3x3=*/true)) {
+            const bool obj_mat = (mode[jb] == 1 || mode[jb] == 2) && jb != cam_b;
+            const int32_t jump_t = obj_mat ? kJumpObjectTranslation : kJumpTranslation;
+            if (obj_mat && linear_rows(op, rows)) {
+                if (jumped(a, ja, out, jb, /*outside_3x3=*/true, jump_t)) {
                     ++snapped;
                     continue;
                 }
@@ -506,7 +510,7 @@ Blend blend(const std::vector<Entry>& a, const std::vector<Entry>& b, std::vecto
                     continue;
                 }
             }
-            if (linear == Linear::Unsupported && jumped(a, ja, out, jb)) {
+            if (linear == Linear::Unsupported && jumped(a, ja, out, jb, false, jump_t)) {
                 ++snapped;
                 continue;
             }

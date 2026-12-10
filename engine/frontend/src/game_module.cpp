@@ -6,9 +6,16 @@
 #include "game.hpp"
 #include "game_info.hpp"
 
+#ifdef __SWITCH__
+extern "C" const NtrGameInfo* ntr_game_load(const NtrHostApi* api);
+#endif
+
 namespace ntr {
 
 std::filesystem::path default_module_path() {
+#ifdef __SWITCH__
+    return "static:" NTR_GAME_SHORT "_game";
+#endif
 #ifdef __ANDROID__
     return "lib" NTR_GAME_SHORT "_game.so";  // (packaged in the APK: the dynamic linker finds it by name in the app's library folder)
 #endif
@@ -23,6 +30,24 @@ std::filesystem::path default_module_path() {
 }
 
 bool load_game_module(const std::filesystem::path& path, ntr::GameCode& code, std::string& rom_sha1, std::string& error) {
+#ifdef __SWITCH__
+    (void)path;
+    static NtrHostApi api;
+    ntr_fill_host_api(&api);
+    api.find_hook = &ntr::game::find_hook;
+    const NtrGameInfo* info = ntr_game_load(&api);
+    if (!info || info->abi != NTR_ABI_VERSION) {
+        error = "static " NTR_GAME_SHORT "_game ABI mismatch";
+        return false;
+    }
+    code.game_code = info->game_code ? info->game_code : "";
+    rom_sha1 = info->rom_sha1 ? info->rom_sha1 : "";
+    code.functions = info->functions;
+    code.function_count = info->function_count;
+    code.overlays = info->overlays;
+    code.overlay_count = info->overlay_count;
+    return true;
+#else
     SDL_SharedObject* lib = SDL_LoadObject(path.string().c_str());
     if (!lib) {
         error = "cannot load the game module " + path.string() + ": " + SDL_GetError();
@@ -51,6 +76,7 @@ bool load_game_module(const std::filesystem::path& path, ntr::GameCode& code, st
     code.overlays = info->overlays;
     code.overlay_count = info->overlay_count;
     return true;  // (never unloaded: the game's code runs until exit)
+#endif
 }
 
 }  // namespace ntr

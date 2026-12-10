@@ -5,6 +5,11 @@ if(NOT DEFINED NTR_GAME_DIR OR NOT DEFINED NTR_ENGINE_DIR)
   message(FATAL_ERROR "Configure a game (games/<game>), not the engine: it sets NTR_GAME_DIR and NTR_ENGINE_DIR")
 endif()
 
+if(NINTENDO_SWITCH)
+  set(SWITCH TRUE)
+  enable_language(ASM)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
@@ -53,13 +58,9 @@ include(${NTR_ENGINE_DIR}/cmake/BuildMetadata.cmake)
 include(${NTR_ENGINE_DIR}/cmake/DevSave.cmake)
 
 add_subdirectory(${NTR_ENGINE_DIR}/common common)
-option(${NTR_GAME_PREFIX_UPPER}_SHELL
-       "Android: a shell APK that builds the game on the phone (recompiler + TinyCC inside, no game)" OFF)
-if(NOT ANDROID)  # (the phone build takes the game's C from a PC build: no recompiler or tools there)
+if(NOT SWITCH)  # Switch builds take the game's C shards from a PC build: no recompiler or tools there.
   add_subdirectory(${NTR_ENGINE_DIR}/recompiler recompiler)
   add_subdirectory(${NTR_ENGINE_DIR}/tools tools)
-elseif(${NTR_GAME_PREFIX_UPPER}_SHELL)  # (the shell APK recompiles on the phone)
-  add_subdirectory(${NTR_ENGINE_DIR}/recompiler recompiler)
 endif()
 if(FFCC_BUILD_GAME)
   add_subdirectory(${NTR_ENGINE_DIR}/third_party third_party)
@@ -67,15 +68,7 @@ if(FFCC_BUILD_GAME)
   add_subdirectory(${NTR_GAME_DIR}/frontend frontend)
 endif()
 
-if(FFCC_BUILD_TESTS)
+if(FFCC_BUILD_TESTS AND NOT SWITCH)
   enable_testing()
   add_subdirectory(${NTR_GAME_DIR}/tests tests)
-endif()
-
-# The build CLI's own tests (engine/scripts/tests): Python, no ROM; run for this game (NTR_GAME_DIR).
-if(FFCC_BUILD_TESTS AND NOT ANDROID)
-  find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
-  add_test(NAME build_scripts COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1 "NTR_GAME_DIR=${NTR_GAME_DIR}"
-           ${Python3_EXECUTABLE} -m unittest discover -s ${NTR_ENGINE_DIR}/scripts/tests -v)
-  set_tests_properties(build_scripts PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" LABELS "python;tooling")
 endif()

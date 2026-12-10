@@ -29,18 +29,44 @@ extern int FfccRtcBatch;  // (RTC.cpp: RTC ticks per event, option rtc_batch)
 extern int FfccSpuBatch;  // (SPU.cpp: output samples per event, option spu_batch)
 extern bool FfccSpiInstant;  // (SPI.cpp: touchscreen/mic SPI bytes complete at once, option spi_instant)
 extern bool FfccMicIrqOff;  // (NDS.cpp SetIRQ: ARM7 timer-3 IRQ dropped while set, option mic_fast)
+#if defined(__SWITCH__) && defined(JIT_ENABLED)
+extern bool FfccSwitchJitOk;
+#endif
 }
 
 namespace ntr {
 
 using melonDS::CPUExecuteMode;
 
+namespace {
+
+LogSink log_sink = nullptr;
+
+}  // namespace
+
+void set_log_sink(LogSink sink) { log_sink = sink; }
+
 void log(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    std::vfprintf(stderr, fmt, ap);
+    if (log_sink) {
+        va_list copy;
+        va_copy(copy, ap);
+        const int length = std::vsnprintf(nullptr, 0, fmt, copy);
+        va_end(copy);
+        if (length >= 0) {
+            std::string text(static_cast<size_t>(length) + 1, '\0');
+            std::vsnprintf(text.data(), text.size(), fmt, ap);
+            log_sink(text.data(), static_cast<size_t>(length));
+        } else {
+            std::vfprintf(stderr, fmt, ap);
+            std::fflush(stderr);
+        }
+    } else {
+        std::vfprintf(stderr, fmt, ap);
+        std::fflush(stderr);
+    }
     va_end(ap);
-    std::fflush(stderr);
 }
 
 static char g_last_fatal[512];
@@ -52,8 +78,7 @@ const char* last_fatal() { return g_last_fatal; }
     va_start(ap, fmt);
     std::vsnprintf(g_last_fatal, sizeof g_last_fatal, fmt, ap);
     va_end(ap);
-    std::fprintf(stderr, "fatal: %s\n", g_last_fatal);
-    std::fflush(stderr);
+    log("fatal: %s\n", g_last_fatal);
     std::abort();
 }
 
@@ -96,7 +121,11 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
     melonDS::FfccMicIrqOff = false;
     if (options.mic_fast) log("mic-fast: enabled (native silent mic sampler while the game samples and no mic input)\n");
     melonDS::NDSArgs args;
+#if defined(__SWITCH__) && defined(JIT_ENABLED)
+    args.JIT = melonDS::JITArgs{32, true, true, false};
+#else
     args.JIT = std::nullopt;
+#endif
     args.OutputSampleRate = 48000.0;
     {
         // The language the game plays in: the firmware's setting, in both copies of the user data.
@@ -138,7 +167,16 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
     if (!cart) fatal("melonDS could not parse the ROM");
     nds->SetNDSCart(std::move(cart));
     nds->Reset();
+#if defined(__SWITCH__) && defined(JIT_ENABLED)
+    if (::melonDS::FfccSwitchJitOk && options.cpu_speed > 1) {
+        boot_cpu_speed_ = options.cpu_speed;
+        apply_cpu_speed(1);
+    } else {
+        apply_cpu_speed(options.cpu_speed);
+    }
+#else
     apply_cpu_speed(options.cpu_speed);
+#endif
     nds->SetupDirectBoot("game.nds");
     nds->Start();
     apply_video(options.video);
@@ -303,30 +341,46 @@ void RuntimeImpl::sync_after_io(u32 addr) {
 // ---------------------------------------------------------------------------------------------------------------
 // Scheduler
 
-void RuntimeImpl::advance() {
+void RuntimeImpl::advance(bool arm9_halted) {
     melonDS::NDS& n = *nds;
     RecompNDS& r = *nds;
     if (u64(cpu.cycles) > n.ARM9Timestamp) n.ARM9Timestamp = u64(cpu.cycles);
     const u32 arm9_stall = melonDS::CPUStop_DMA9 | melonDS::CPUStop_GXStall;
     while (n.ARM9Timestamp >= n.ARM9Target || (n.CPUStop & arm9_stall)) {
         if (n.CPUStop & melonDS::CPUStop_GXStall) {
-            int32_t cycles = n.GPU.GPU3D.CyclesToRunFor();
-            n.ARM9Timestamp = std::min(n.ARM9Target, n.ARM9Timestamp + (u64(cycles) << n.ARM9ClockShift));
-        } else if (n.CPUStop & melonDS::CPUStop_DMA9) {
-            for (int i = 0; i < 4; i++)
-                if (!(n.CPUStop & melonDS::CPUStop_GXStall)) r.dma(i).Run();
+            do {
+                int32_t cycles = std::max<int32_t>(1, n.GPU.GPU3D.CyclesToRunFor());
+                n.ARM9Timestamp = std::min(n.ARM9Target, n.ARM9Timestamp + (u64(cycles) << n.ARM9ClockShift));
+                n.GPU.GPU3D.Run();
+            } while ((n.CPUStop & melonDS::CPUStop_GXStall) && n.ARM9Timestamp < n.ARM9Target);
+            n.RunTimers(0);
+        } else {
+            if (n.CPUStop & melonDS::CPUStop_DMA9) {
+                for (int i = 0; i < 4; i++)
+                    if (!(n.CPUStop & melonDS::CPUStop_GXStall)) r.dma(i).Run();
+            }
+            n.RunTimers(0);
+            n.GPU.GPU3D.Run();
         }
-        n.RunTimers(0);
-        n.GPU.GPU3D.Run();
 
         u64 target = n.ARM9Timestamp >> n.ARM9ClockShift;
         n.CurCPU = 1;
+#if defined(__SWITCH__) && defined(JIT_ENABLED)
+        melonDS::NDS::Current = &n;
+#endif
         while (n.ARM7Timestamp < target) {
             n.ARM7Target = target;
             if (n.CPUStop & melonDS::CPUStop_DMA7) {
                 for (int i = 4; i < 8; i++) r.dma(i).Run();
             } else {
+#if defined(__SWITCH__) && defined(JIT_ENABLED)
+                if (::melonDS::FfccSwitchJitOk)
+                    n.ARM7.Execute<::melonDS::CPUExecuteMode::JIT>();
+                else
+                    n.ARM7.Execute<CPUExecuteMode::Interpreter>();
+#else
                 n.ARM7.Execute<CPUExecuteMode::Interpreter>();
+#endif
             }
             n.RunTimers(1);
         }
@@ -338,7 +392,7 @@ void RuntimeImpl::advance() {
             end_frame();
             n.GPU.StartFrame();
         }
-        n.ARM9Target = r.next_target() << n.ARM9ClockShift;
+        n.ARM9Target = r.next_target(arm9_halted) << n.ARM9ClockShift;
         // While stalled the ARM9 makes no progress, so time jumps to the next event.
         if ((n.CPUStop & melonDS::CPUStop_GXStall) == 0 && (n.CPUStop & melonDS::CPUStop_DMA9) == 0) break;
     }
@@ -505,7 +559,12 @@ void RuntimeImpl::end_frame() {
         video_dirty_ = false;
         apply_video(pending_video_);
     }
+    if (boot_cpu_speed_ && frames_ >= 30) {
+        apply_cpu_speed(boot_cpu_speed_);
+        boot_cpu_speed_ = 0;
+    }
     if (pending_cpu_speed_) {
+        boot_cpu_speed_ = 0;
         apply_cpu_speed(pending_cpu_speed_);
         pending_cpu_speed_ = 0;
     }
@@ -513,6 +572,7 @@ void RuntimeImpl::end_frame() {
     age_save_request();
     if (load_requested_) {
         // A save state replaces every guest thread's host stack, this one's too: run() loads it.
+        boot_cpu_speed_ = 0;
         load_requested_ = false;
         load_pending_ = true;
         fiber_switch(fibers_[current_fiber_].fiber, root_fiber_);
@@ -593,7 +653,7 @@ void RuntimeImpl::halt(bool from_os_halt) {
         const int64_t before = cpu.cycles;
         cpu.cycles = std::max<int64_t>(cpu.cycles, int64_t(n.ARM9Target));
         halted_cycles_ += u64(cpu.cycles - before);
-        advance();
+        advance(true);
     }
     cpu.next_event = 0;
     // The IRQ that woke the CPU, taken here (as the hardware does, right after the wait) rather than at the next

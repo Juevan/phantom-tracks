@@ -5,6 +5,7 @@
 // prints there.
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
 #include <string>
 
@@ -12,6 +13,9 @@ namespace ntr::log {
 
 // Starts the log in `dir` (the data folder). The lines printed before this are kept and written first.
 void start(const std::filesystem::path& dir);
+
+// Writes directly to the log file without relying on stdout or stderr redirection.
+void write_text(const char* text, size_t size);
 
 // The last `max_bytes` of the log (log.old.txt then log.txt), cut at a line start. "" before start().
 std::string tail(size_t max_bytes);

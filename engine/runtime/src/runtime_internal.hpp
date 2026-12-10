@@ -36,7 +36,22 @@ class RecompNDS final : public melonDS::NDS {
 public:
     RecompNDS(melonDS::NDSArgs&& args, void* userdata) : NDS(std::move(args), userdata) {}
     void run_system(u64 ts) { RunSystem(ts); }
-    u64 next_target() { return NextTarget(); }
+    u64 next_target(bool arm9_halted = false) {
+        const bool gpu3d_idle = !GPU.GPU3D.GeometryEnabled || GPU.GPU3D.FlushRequest ||
+                                (GPU.GPU3D.CmdPIPE.IsEmpty() && !(GPU.GPU3D.GXStat & (1 << 27)));
+        if (!arm9_halted || !gpu3d_idle)
+            return NextTarget();
+        u64 minEvent = UINT64_MAX;
+        u32 mask = SchedListMask;
+        for (int i = 0; i < melonDS::Event_MAX; i++) {
+            if (!mask) break;
+            if ((mask & 1u) && SchedList[i].Timestamp < minEvent)
+                minEvent = SchedList[i].Timestamp;
+            mask >>= 1;
+        }
+        const u64 max = SysTimestamp + 2048;
+        return (minEvent < max + 8) ? minEvent : max;
+    }
     melonDS::DMA& dma(int i) { return DMAs[i]; }
 };
 
@@ -148,7 +163,7 @@ private:
     bool overlay_resident(const NtrOverlayInfo& ov);
     void map_pages();
     void sync_after_io(u32 addr);
-    void advance();
+    void advance(bool arm9_halted = false);
     void end_frame();
     void mic_fast_frame();  // (mic_fast: once per frame from end_frame)
     u64 mic_fast_acc_ = 0, mic_fast_samples_ = 0, mic_fast_frames_ = 0;
@@ -203,6 +218,7 @@ private:
     bool video_dirty_ = false;
     bool video_applied_ = false;
     int pending_cpu_speed_ = 0;  // requested by set_cpu_speed() (0 = no change)
+    int boot_cpu_speed_ = 0;     // deferred higher ARM9 clock until ARM7/PXI boot sync finishes (Switch JIT)
     void apply_cpu_speed(int multiplier);
 
     uint32_t buttons_ = 0, presses_ = 0;  // held, and gone down since the last frame (from set_buttons)

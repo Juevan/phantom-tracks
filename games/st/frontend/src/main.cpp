@@ -43,6 +43,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -224,6 +225,21 @@ std::vector<uint8_t> read_file(const fs::path& p) {
 bool write_file_atomic(const fs::path& p, const std::vector<uint8_t>& data) {
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
+#ifdef __SWITCH__
+    // Horizon OS (Switch SDMC / emulator virtual SD) fails fs::rename over existing files on some drivers.
+    const std::string sp = p.string();
+    std::FILE* f = std::fopen(sp.c_str(), "wb");
+    if (!f) {
+        std::remove(sp.c_str());
+        f = std::fopen(sp.c_str(), "wb");
+    }
+    if (!f) return false;
+    const size_t wrote = data.empty() ? 0 : std::fwrite(data.data(), 1, data.size(), f);
+    const int ferr = std::ferror(f);
+    std::fflush(f);
+    std::fclose(f);
+    return wrote == data.size() && ferr == 0;
+#else
     const fs::path tmp = p.string() + ".tmp";
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
@@ -233,6 +249,7 @@ bool write_file_atomic(const fs::path& p, const std::vector<uint8_t>& data) {
     }
     fs::rename(tmp, p, ec);
     return !ec;
+#endif
 }
 
 // ---- firmware language (DS UserData.Settings bits 0..2): -1 auto (system locale, else English) ---------------------
@@ -291,23 +308,43 @@ uint8_t resolve_language(int lang, bool europe) {
 
 // ---- settings.ini: a few key=value lines --------------------------------------------------------------------------
 struct Settings {
+#ifdef __SWITCH__
+    Layout layout = Layout::Bottom;
+    bool fullscreen = true;
+#else
     Layout layout = Layout::Bottom;
     bool fullscreen = false;
+#endif
     bool smooth = false;  // linear filtering instead of sharp pixels
     bool fps = false;
     bool gpu = true;      // a GPU renderer (Compute), else the software one
+#ifdef __SWITCH__
+    bool compute = false; // classic OpenGL 4.3 renderer on Switch Tegra X1 / Mesa nouveau
+    int scale = 2;        // 2x internal resolution by default on Switch (configurable 1x-8x in menu)
+#else
     bool compute = true;  // with gpu: melonDS's compute-shader renderer (OpenGL 4.3 / ES 3.1); false (--renderer opengl,
                           // for testing only): its OpenGL one, which also draws when Compute cannot run
     int scale = 4;        // its internal resolution
+#endif
     int slot = 1;         // the save state slot chosen (1-12)
     int fps_corner = 1;   // the FPS counter's corner of the picture (0 top left, 1 top right, 2 bottom left, 3 bottom right)
+#ifdef __SWITCH__
+    bool stick = true;    // 360-degree analog stick movement on by default on Switch
+    bool wide = true;     // 16:9 widescreen on by default on Switch
+#else
     bool stick = false;   // the analog stick moves Link (a gamepad's left stick, the phone's on-screen stick)
     bool wide = false;    // widescreen, 16:9 (a test; GPU and Compute renderers)
+#endif
     int wide_mode = 1;    // 1: 16:9, 2: 21:9, 3: 16:10
     int textures = 0;     // the 3D's textures with the GPU renderer: 0 the DS's pixels, 1 smooth, 2 sharp, 3 xBR
     int fixes = 0;        // 3D fixes, bits: 1 fewer seams (GPU renderer's better polygons), 2 stable textures (no warp)
+#ifdef __SWITCH__
+    bool hd_text = true;   // crisp vector HD text on by default on Switch
+    bool subtitles = true; // top-screen dialogue replicated on touch screen
+#else
     bool hd_text = false; // render OBJ dialogue text with an embedded vector TrueType font
     bool subtitles = false; // replicate top-screen dialogue as subtitles on touch screen
+#endif
     int pad_mode = 0;      // the Controls: 0 Auto, 1 Controller, 2 Touch (menu.hpp)
     int pointer_speed = 1;  // the controller's pointer (pointer.hpp): 0 Slow, 1 Normal, 2 Fast
     bool choice_select = true;  // a conversation's choices with the D-pad / stick and A (choice_select.hpp)
@@ -374,7 +411,8 @@ Settings load_settings(const fs::path& p) {
             if (parsed >= kLangAuto) s.language = parsed;
         }
     }
-    if (std::find(std::begin(kScales), std::end(kScales), s.scale) == std::end(kScales)) s.scale = 4;
+    if (s.scale != 1 && std::find(std::begin(kScales), std::end(kScales), s.scale) == std::end(kScales))
+        s.scale = Settings{}.scale;
     return s;
 }
 
@@ -573,6 +611,7 @@ struct Shared {
     std::atomic<int> item_hold{0};  // the Item hold setting: 0 Hold, 1 Toggle (item_aim.hpp, ItemHold)
     // Widescreen as drawn: the extra pixels each side of the wide screen (0: none), and its layer (0 top, 1 bottom).
     std::atomic<int> wide_extra{0}, wide_layer{1};
+    std::atomic<bool> dual_3d{false};
     std::mutex hud_mutex;  // the HUD clusters moved to the edges in the frame shown (ntr::to_ds)
     std::array<ntr::HudMove, 32> hud{};
     int hud_count = 0;
@@ -1324,15 +1363,24 @@ private:
         // the wide picture to a 4:3 one with black sides every frame, and the layout with it: a shaking, narrow scene.
         // While engine A changes screens every frame, each screen shows engine A's own (wide) picture from the frame
         // it was last there, kept by the presenter, and both screens are wide.
-        const int extra = view.wide ? frame.wide_extra : 0;  // (0 until the renderer has made the change)
         const bool moved = last_wide_layer_ >= 0 && frame.wide_layer != last_wide_layer_;
         last_wide_layer_ = frame.wide_layer;
         dual_run_ = moved ? std::min(dual_run_ + 1, 1000) : 0;
         dual_still_ = moved ? 0 : std::min(dual_still_ + 1, 1000);
+#ifdef __SWITCH__
+        dual_3d_ = view.wide && frame.wide_extra > 0 && frame.gl_texture &&
+                   (dual_run_ >= 8 || (dual_3d_ && dual_still_ < 15));
+        const int extra = view.wide && !dual_3d_ ? frame.wide_extra : 0;
+        const bool hold_wide = view.wide && frame.wide_extra > 0 && frame.gl_texture && (moved || dual_3d_);
+        s_.dual_3d = dual_3d_;
+#else
+        const int extra = view.wide ? frame.wide_extra : 0;  // (0 until the renderer has made the change)
         dual_3d_ = extra > 0 && frame.gl_texture && (dual_run_ >= 4 || (dual_3d_ && dual_still_ < 3));
+        const bool hold_wide = extra > 0 && frame.gl_texture && (moved || dual_3d_);
+#endif
         st::set_dual_screen_3d(dual_3d_);
         ffcc_join_screens = dual_3d_ ? 1 : 0;  // (closes the gap the game leaves between the two halves: third_party)
-        if (extra > 0 && frame.gl_texture && (moved || dual_3d_)) gl_->hold_wide(frame);
+        if (hold_wide) gl_->hold_wide(frame);
         const auto layer_wide = [&](int layer) { return extra > 0 && (dual_3d_ || layer == frame.wide_layer); };
         const auto layer_held = [&](int layer) { return dual_3d_ && layer != frame.wide_layer; };
 
@@ -1374,9 +1422,12 @@ private:
                              hud_here ? frame_hud_count : 0);
             ntr::second::end();
         } else {
-            const Layout shown = view.layout == Layout::Top && s_.pointer_shown.load() ? Layout::Bottom : view.layout;
+            Layout shown = view.layout == Layout::Top && s_.pointer_shown.load() ? Layout::Bottom : view.layout;
             flute_single = s_.flute_active.load() && (ntr::pad::flute_single.load() != 0) && shown != Layout::Both &&
                            !dual_3d_;
+#ifdef __SWITCH__
+            if (!flute_single && shown == Layout::Bottom && dual_3d_) shown = Layout::Both;
+#endif
             if (flute_single)
                 v = ntr::compute_flute_views(float(w), float(h), false, extra, frame.wide_layer);
             else
@@ -1610,8 +1661,12 @@ private:
         }
         const int speed = s_.debug_speed.load() == 2 ? 4 : s_.debug_speed.load() == 1 ? 2 : 1;  // (developer: 2x, 4x)
         const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(kFrameSeconds / speed));
-        if (next_.time_since_epoch().count() == 0 || now - next_ > std::chrono::milliseconds(100)) next_ = now;
-        next_ += period;
+        if (next_.time_since_epoch().count() == 0)
+            next_ = now + period;
+        else if (now - next_ > std::chrono::milliseconds(100))
+            next_ = now;
+        else
+            next_ += period;
         const bool late = next_ <= now;
         if (next_ > now) SDL_DelayPrecise(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(next_ - now).count()));
         work_start_ = clock::now();
@@ -2500,6 +2555,9 @@ int main(int argc, char** argv) {
     // Everything printed from here on also goes to <data>/log.txt (log_file.hpp), for bug reports.
     if (!testing) {
         ntr::log::start(data_dir);
+#ifdef __SWITCH__
+        ntr::set_log_sink(ntr::log::write_text);
+#endif
         std::fprintf(stderr, "%s, %s\n", kTitle, SDL_GetPlatform());
         if (const std::string cpu = ntr::cpu_model(); !cpu.empty())
             std::fprintf(stderr, "cpu: %s, %d threads\n", cpu.c_str(), SDL_GetNumLogicalCPUCores());
@@ -2558,7 +2616,41 @@ int main(int argc, char** argv) {
 
     // ---- the ROM and the recompiled game ----
     std::vector<uint8_t> rom = read_file(rom_path);
-    if (rom.empty()) return error_box("Cannot read the game ROM: " + rom_path.string()), 1;
+    if (rom.empty()) {
+#ifdef __SWITCH__
+        std::error_code exists_error, size_error;
+        const bool exists = fs::exists(rom_path, exists_error);
+        const auto size = fs::file_size(rom_path, size_error);
+        errno = 0;
+        std::FILE* probe = std::fopen(rom_path.string().c_str(), "rb");
+        const int open_error = errno;
+        const bool opened = probe != nullptr;
+        size_t bytes_read = 0;
+        int read_error = 0;
+        if (opened) {
+            unsigned char byte;
+            errno = 0;
+            bytes_read = std::fread(&byte, 1, 1, probe);
+            read_error = errno;
+            std::fclose(probe);
+        }
+        std::ostringstream details;
+        details << "\nSDMC diagnostic: exists=" << (exists ? "yes" : "no");
+        if (exists_error) details << " (error " << exists_error.value() << ")";
+        details << ", size=";
+        if (size_error)
+            details << "error " << size_error.value();
+        else
+            details << size;
+        details << ", fopen=" << (opened ? "ok" : "failed");
+        if (!opened) details << " (" << open_error << ": " << std::strerror(open_error) << ")";
+        details << ", first-byte read=" << bytes_read;
+        if (read_error) details << " (" << read_error << ": " << std::strerror(read_error) << ")";
+        return error_box("Cannot read the game ROM: " + rom_path.string() + details.str()), 1;
+#else
+        return error_box("Cannot read the game ROM: " + rom_path.string()), 1;
+#endif
+    }
     const ntr::Sha1Digest digest = ntr::sha1(rom);
     const std::string rom_sha1 = ntr::to_hex(digest);
     const ntr::KnownRom* known = ntr::find_known_rom(digest);
@@ -2621,7 +2713,8 @@ int main(int argc, char** argv) {
     if (renderer_arg == "gpu" || renderer_arg == "compute") settings.gpu = settings.compute = true;
     else if (renderer_arg == "opengl") settings.gpu = true, settings.compute = false;
     else if (renderer_arg == "software") settings.gpu = false;
-    if (std::find(std::begin(kScales), std::end(kScales), scale_arg) != std::end(kScales)) settings.scale = scale_arg;
+    if (scale_arg == 1 || std::find(std::begin(kScales), std::end(kScales), scale_arg) != std::end(kScales))
+        settings.scale = scale_arg;
 #ifdef __ANDROID__
     settings.layout = Layout::Bottom;  // (on the phone the on-screen pad chooses the screens: it starts on the touch screen)
 #endif
@@ -3474,7 +3567,9 @@ int main(int argc, char** argv) {
         ntr::pad::compute_failed = shared.compute_failed.load();
         if (const int want = ntr::pad::video.exchange(-1); want >= 0) {  // (gpu << 8) | scale
             settings.gpu = (want >> 8) != 0;
-            if (std::find(std::begin(kScales), std::end(kScales), want & 0xFF) != std::end(kScales)) settings.scale = want & 0xFF;
+            const int sc = want & 0xFF;
+            if (sc == 1 || std::find(std::begin(kScales), std::end(kScales), sc) != std::end(kScales))
+                settings.scale = sc;
             changed = video = true;
         }
         ntr::pad::gpu_failed = shared.gpu_failed.load();
@@ -3555,7 +3650,13 @@ int main(int argc, char** argv) {
         mx *= density, my *= density;  // (window coordinates to pixels)
         const float hover_x = mx, hover_y = my;
         if (finger_down && !menu_open && !map_capture) down = true, mx = finger_x, my = finger_y;
+        const bool dual_3d = shared.dual_3d.load();
+#ifdef __SWITCH__
+        const int wide_extra = settings.wide && !dual_3d ? shared.wide_extra.load() : 0, wide_layer = shared.wide_layer.load();
+#else
+        (void)dual_3d;
         const int wide_extra = settings.wide ? shared.wide_extra.load() : 0, wide_layer = shared.wide_layer.load();
+#endif
         ntr::Views views;
         ntr::Rect touch_rect;  // the touch screen where the stylus is on it
         bool on_touch = false;
@@ -3574,7 +3675,10 @@ int main(int argc, char** argv) {
         } else if (flute_single) {
             views = ntr::compute_flute_views(float(win_pw), float(win_ph), false, wide_extra, wide_layer);
         } else {
-            const Layout shown = settings.layout == Layout::Top && shared.pointer_shown ? Layout::Bottom : settings.layout;
+            Layout shown = settings.layout == Layout::Top && shared.pointer_shown ? Layout::Bottom : settings.layout;
+#ifdef __SWITCH__
+            if (shown == Layout::Bottom && dual_3d) shown = Layout::Both;
+#endif
             views = ntr::compute_views(float(win_pw), float(win_ph), shown, false, wide_extra, wide_layer);
         }
         {  // (the mouse for the item-aware aiming: where it is over the touch screen, a button down or not; any window

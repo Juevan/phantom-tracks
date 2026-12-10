@@ -6,6 +6,7 @@
 #include <SDL3/SDL.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -109,6 +110,7 @@ void write_line(const char* s, size_t n) {
     if (file_bytes > kMaxBytes) rotate();
 }
 
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
 void read_pipe(int in) {
     char buf[2048];
     size_t used = 0;
@@ -136,7 +138,6 @@ void read_pipe(int in) {
     reader_done = true;
 }
 
-#ifndef __ANDROID__
 // At exit: give stdout and stderr back (which closes the pipe) and let the thread write what is left.
 void finish() {
     std::fflush(stdout);
@@ -158,6 +159,25 @@ void finish() {
 
 // stdout and stderr into a pipe, read by a thread of its own.
 void start_pipe() {
+#ifdef __SWITCH__
+    // No pipe()/dup2() in libnx: stderr goes straight to <data>/stderr.txt.
+    if (piped) return;
+    piped = true;
+    if (!dir.empty()) {
+        const std::string out = (dir / "stderr.txt").string();
+        if (std::freopen(out.c_str(), "w", stderr)) {
+            std::setvbuf(stderr, nullptr, _IONBF, 0);
+        } else {
+            const int error = errno;
+            std::lock_guard<std::mutex> lock(mutex);
+            if (file) {
+                std::fprintf(file, "Could not redirect Switch stderr to %s: %s\n", out.c_str(), std::strerror(error));
+                std::fflush(file);
+            }
+        }
+    }
+    return;
+#else
     if (piped) return;
     piped = true;
     std::fflush(stdout);
@@ -191,6 +211,7 @@ void start_pipe() {
     std::thread([in] { read_pipe(in); }).detach();
 #ifndef __ANDROID__
     std::atexit(finish);
+#endif
 #endif
 }
 
@@ -235,6 +256,21 @@ void start(const fs::path& to) {
     }
     start_pipe();
     SDL_SetLogOutputFunction(sdl_log, nullptr);
+}
+
+void write_text(const char* text, size_t size) {
+    size_t start = 0;
+    for (size_t i = 0; i < size; i++) {
+        if (text[i] == '\n') {
+            write_line(text + start, i + 1 - start);
+            start = i + 1;
+        }
+    }
+    if (start < size) {
+        std::string line(text + start, size - start);
+        line.push_back('\n');
+        write_line(line.data(), line.size());
+    }
 }
 
 std::string tail(size_t max_bytes) {
