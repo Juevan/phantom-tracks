@@ -1,8 +1,0 @@
-plugins {
-    id 'com.android.application'
-}
-
-ext.ntrDefaultVersionName = '0.1.0'
-ext.ntrTestAppLabel = 'PH Fast (test)'
-
-apply from: '../../../../engine/android/app-common.gradle'

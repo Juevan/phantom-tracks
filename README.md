@@ -1,47 +1,48 @@
-# Phantom Tracks
+# Phantom Tracks NX
 
-Native ports of the two Nintendo DS Zelda games, **The Legend of Zelda: Phantom Hourglass** and **The Legend of
-Zelda: Spirit Tracks**, to Windows and Android (Linux: a test build), on one shared engine. Each game's ARM9 code is
-statically recompiled to C and compiled ahead of time instead of emulated; the rest of the DS comes from
-[melonDS](https://github.com/melonDS-emu/melonDS).
+Ports nativos de **The Legend of Zelda: Phantom Hourglass** e **The Legend of Zelda: Spirit Tracks** para **Nintendo Switch** (`.nro`), baseados no projeto upstream [Phantom Tracks](https://github.com/dguillot-gh/phantom-tracks). O código ARM9 de cada jogo é recompilado estaticamente para C e compilado antecipadamente para AArch64 (`devkitA64`), enquanto o restante do hardware DS é emulado com [melonDS](https://github.com/melonDS-emu/melonDS) sobre Mesa `drm_nouveau` / OpenGL 4.3 e SDL3 shim nativo via `libnx`.
 
-Phantom Tracks - Discord - https://discord.gg/DAjg98HDd
+> **Nenhum dado de jogo está incluído.** Cada `.nro` precisa ser compilado a partir do seu próprio dump `.nds` listado em `games/<jogo>/scripts/game.json` e executado no console junto da ROM em `sdmc:/switch/<Jogo>/rom/`.
 
-> **No game data is included.** Each game is built from your own dump, on your own PC or phone. The downloads contain
-> only the program. If you build a game yourself, please don't share what you make: that game folder and APK contain
-> the game.
+## Estrutura do repositório
 
-## The games
+- `docker/` — `Dockerfile.switch` com ambiente devkitA64 / portlibs Switch
+- `engine/` — runtime compartilhado, recompilador (`recompiler/`), `third_party/melonDS`, shim SDL3/EGL Switch (`frontend/switch/`), testes e helpers CMake (`SwitchGame.cmake`)
+- `games/ph/` — **Phantom Hourglass** (`frontend/`, `config/`, `scripts/game.json`, `tests/`)
+- `games/st/` — **Spirit Tracks** (`frontend/`, `config/`, `scripts/game.json`, `tests/`)
+- `scripts/BUILD-SWITCH.ps1` — script único de build no Windows + Docker para gerar os `.nro`
 
-| Game / App | Folder | Program | Android app |
-|---|---|---|---|
-| **Phantom Tracks** (Universal Suite) | [`suite`](suite/README.md) | `PhantomTracks.exe` / `.AppImage` | `PhantomTracks.apk` |
-| Phantom Hourglass (standalone) | [`games/ph`](games/ph/README.md) | `PhantomHourglass.exe` | `PhantomHourglass.apk` |
-| Spirit Tracks (standalone) | [`games/st`](games/st/README.md) | `SpiritTracks.exe` | `SpiritTracks.apk` |
+## Compilando para Nintendo Switch
 
-The **Phantom Tracks** suite runs both games from one launcher while keeping each game optional, its saves/states isolated under `games/ph/` and `games/st/`, and its runtime in a separate process. Standalone per-game builds remain supported.
+Pré-requisitos no Windows: Visual Studio Build Tools (`clang-cl`, `lld-link`, Ninja, CMake) e Docker Desktop.
 
-## The repository
+```powershell
+# Ambos os jogos (usa as ROMs detectadas em D:\Roms\Nintendo DS, priorizando PT-BR)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\BUILD-SWITCH.ps1
 
-```
-engine/        what both games share: the runtime, the recompiler, melonDS and the other third-party code, the
-               program's shared frontend files (renderer, menu, input, launcher), the shared Android :engine
-               library module (engine/android/), the build CLI, tools and tests
-games/ph/      Phantom Hourglass: its game.json, recompiler configs, game code (ph_*), thin Android app (:app), tests, docs
-games/st/      Spirit Tracks: the same for Spirit Tracks (st_*)
-suite/         Phantom Tracks universal launcher (PC & Android), bundling both games optionally with isolated data
-docs/          the plan that brought the two projects together (ENGINE-PLAN.md)
+# Ou especificando jogo / ROM explicitamente com rebuild limpo:
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\BUILD-SWITCH.ps1 -Game ph -PhRom "D:\Roms\Nintendo DS\Zelda-Phantom-BR.nds" -Clean
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\BUILD-SWITCH.ps1 -Game st -StRom "D:\Roms\Nintendo DS\Zelda-Spirit-BR.nds" -Clean
 ```
 
-Build a game from its folder (the engine comes along):
+Os arquivos compilados são gerados em `E:\Repositorios\games\Switch\{PhantomHourglass,SpiritTracks}\`.
 
-```text
-python3 games/ph/scripts/build.py build --rom "/path/to/your dump.nds" --tests
-python3 games/st/scripts/build.py build --rom "/path/to/your dump.nds" --tests
+## Testes unitários no host
+
+```powershell
+cmake -B games/ph/build/release -S games/ph -DFFCC_BUILD_TESTS=ON
+cmake --build games/ph/build/release --parallel
+ctest --test-dir games/ph/build/release --output-on-failure
 ```
 
-or with CMake directly: `cmake --preset release` in `games/ph` or `games/st`.
+## Trazendo melhorias do upstream
 
-## License
+```powershell
+git fetch upstream
+git log main..upstream/main --oneline
+git cherry-pick <hash>   # ou: git cherry-pick -m 1 <merge-commit>
+```
 
-GPL-3.0 ([LICENSE](LICENSE)). Each game's NOTICE.md lists the third-party code and where its parts came from.
+## Licença
+
+GPL-3.0 ([LICENSE](LICENSE)). Veja `games/ph/NOTICE.md` e `games/st/NOTICE.md` para créditos e licenças de terceiros.

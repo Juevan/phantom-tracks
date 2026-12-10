@@ -69,17 +69,6 @@
       }
     },
     {
-      "name": "gles-test",
-      "displayName": "Release with the phone's OpenGL ES shaders (testing)",
-      "inherits": "base",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "NTR_GLES_SHADERS": "ON",
-        "PH_ROM": "",
-        "FFCC_BUILD_TESTS": "OFF"
-      }
-    },
-    {
       "name": "windows-release",
       "inherits": "release",
       "binaryDir": "${sourceDir}/build/release",
@@ -160,13 +149,6 @@
     {
       "name": "macos-release",
       "configurePreset": "macos-release"
-    },
-    {
-      "name": "gles-test",
-      "configurePreset": "gles-test",
-      "targets": [
-        "PhantomHourglass"
-      ]
     },
     {
       "name": "windows-release",
