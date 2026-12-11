@@ -154,6 +154,7 @@ void pump_switch_events() {
 
     HidTouchScreenState touch{};
     if (hidGetTouchScreenStates(&touch, 1) > 0) {
+        const uint64_t touch_ns = SDL_GetTicks() * 1000000ull;
         if (touch.count > 0) {
             const auto& t = touch.touches[0];
             const float nx = std::clamp(float(t.x) / 1280.0f, 0.0f, 1.0f);
@@ -166,6 +167,7 @@ void pump_switch_events() {
 
                 SDL_Event fd{};
                 fd.type = SDL_EVENT_FINGER_DOWN;
+                fd.tfinger.timestamp = touch_ns;
                 fd.tfinger.fingerID = g_active_finger_id;
                 fd.tfinger.x = nx;
                 fd.tfinger.y = ny;
@@ -187,6 +189,7 @@ void pump_switch_events() {
                 if (dx != 0.0f || dy != 0.0f) {
                     SDL_Event fm{};
                     fm.type = SDL_EVENT_FINGER_MOTION;
+                    fm.tfinger.timestamp = touch_ns;
                     fm.tfinger.fingerID = g_active_finger_id;
                     fm.tfinger.x = nx;
                     fm.tfinger.y = ny;
@@ -198,6 +201,7 @@ void pump_switch_events() {
         } else if (g_touch_active) {
             SDL_Event fu{};
             fu.type = SDL_EVENT_FINGER_UP;
+            fu.tfinger.timestamp = touch_ns;
             fu.tfinger.fingerID = g_active_finger_id;
             fu.tfinger.x = g_touch_nx;
             fu.tfinger.y = g_touch_ny;
