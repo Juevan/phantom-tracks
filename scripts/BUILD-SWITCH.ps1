@@ -157,14 +157,22 @@ function Build-SwitchGame([string] $GameKey, [string] $ExplicitRom) {
     $recompExeObj = Get-ChildItem -Path $hostBuildDir -Filter 'ntr-recomp.exe' -Recurse -File | Select-Object -First 1
     if (-not $recompExeObj) { Fail "ntr-recomp.exe not found under $hostBuildDir" }
 
-    # 2. Generate C shards for this ROM (re-generate if clean or ntr-recomp.exe is newer than func_table.c)
+    # 2. Generate C shards for this ROM (re-generate if clean, ntr-recomp.exe, or config inputs are newer than func_table.c)
     $genRel = "build/switch-gen/$shortHash"
     $genDir = Join-Path $Repo $genRel
     $funcTable = Join-Path $genDir 'func_table.c'
     if ($Clean -and (Test-Path $genDir)) { Remove-Item -Recurse -Force $genDir }
     $needGen = -not (Test-Path $funcTable)
-    if (-not $needGen -and $recompExeObj.LastWriteTimeUtc -gt (Get-Item $funcTable).LastWriteTimeUtc) {
-        $needGen = $true
+    $cfgDir = Join-Path $gameDir "frontend\config\$cfgCode"
+    if (-not $needGen) {
+        $genTime = (Get-Item $funcTable).LastWriteTimeUtc
+        $inputs = @($recompExeObj.FullName, (Join-Path $cfgDir 'functions.txt'), (Join-Path $cfgDir 'hooks.txt'), (Join-Path $cfgDir 'regions.txt'))
+        foreach ($inFile in $inputs) {
+            if ((Test-Path -LiteralPath $inFile) -and (Get-Item -LiteralPath $inFile).LastWriteTimeUtc -gt $genTime) {
+                $needGen = $true
+                break
+            }
+        }
     }
     if ($needGen) {
         New-Item -ItemType Directory -Force -Path $genDir | Out-Null

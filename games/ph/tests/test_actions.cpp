@@ -6,11 +6,8 @@
 #include "ntr/runtime.hpp"
 #include "ph_actions.hpp"
 #include "ph_aim.hpp"
-<<<<<<< HEAD
 #include "ph_menu_state.hpp"
-=======
 #include "ph_pad_hooks.hpp"
->>>>>>> 256c723 (Merge pull request #156 from Eladerino/feature/ph-push-pull)
 
 static int failures = 0;
 #define CHECK(cond)                                                                       \
