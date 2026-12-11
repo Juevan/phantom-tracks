@@ -6,7 +6,11 @@
 #include "ntr/runtime.hpp"
 #include "ph_actions.hpp"
 #include "ph_aim.hpp"
+<<<<<<< HEAD
 #include "ph_menu_state.hpp"
+=======
+#include "ph_pad_hooks.hpp"
+>>>>>>> 256c723 (Merge pull request #156 from Eladerino/feature/ph-push-pull)
 
 static int failures = 0;
 #define CHECK(cond)                                                                       \
@@ -247,6 +251,23 @@ static void test_in_game_menu_state() {
     CHECK(ph::read_in_game_menu_open(map_peek, closed_moves, 2));
 }
 
+// A block held: the buttons' way against the way Link faces (at the block).
+void test_grab_step() {
+    using namespace ph::padhooks;
+    for (int facing : {0x0000, 0x4000, 0x8000, 0xC000, 0x1234}) {
+        CHECK(grab_step(facing, facing) == kGrabPush);
+        CHECK(grab_step((facing + 0x2000) & 0xFFFF, facing) == kGrabPush);  // (a diagonal, towards it)
+        CHECK(grab_step((facing - 0x2000) & 0xFFFF, facing) == kGrabPush);
+        CHECK(grab_step((facing + 0x8000) & 0xFFFF, facing) == kGrabPull);
+        CHECK(grab_step((facing + 0x6000) & 0xFFFF, facing) == kGrabPull);  // (a diagonal, away)
+        CHECK(grab_step((facing - 0x6000) & 0xFFFF, facing) == kGrabPull);
+        CHECK(grab_step((facing + 0x4000) & 0xFFFF, facing) == kGrabLetGo);  // (to the side)
+        CHECK(grab_step((facing - 0x4000) & 0xFFFF, facing) == kGrabLetGo);
+        CHECK(grab_step((facing + 0x2800) & 0xFFFF, facing) == kGrabNone);  // (between: nothing)
+        CHECK(grab_step((facing - 0x5800) & 0xFFFF, facing) == kGrabNone);
+    }
+}
+
 int main() {
     test_in_game_menu_state();
     test_aim_profiles();
@@ -261,6 +282,7 @@ int main() {
     test_select_dpad();
     test_select_tap();
     test_select_up();
+    test_grab_step();
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
