@@ -5,6 +5,7 @@
 #include "ntr/runtime.hpp"
 #include "st_actions.hpp"
 #include "st_aim.hpp"
+#include "st_menu_state.hpp"
 
 static int failures = 0;
 #define CHECK(cond)                                                                       \
@@ -210,7 +211,48 @@ static void test_aim_profiles() {
     CHECK(st::aim::overlay_of(-1) == 0);
 }
 
+// In-game Menu bar, Collection, Map overlays, and Pause screen hide the floating minimap in Adventure mode.
+static void test_in_game_menu_state() {
+    uint32_t ov[18];
+    for (uint32_t& v : ov) v = 0xFFFFFFFFu;
+    ov[1] = 4;
+    ov[4] = st::kOverlayAdventure;
+    CHECK(!st::is_in_game_menu_open(ov, 18, 0));
+
+    ov[1] = st::kOverlayMenuDrawer;
+    CHECK(st::is_in_game_menu_open(ov, 18, 0));  // Bottom Menu drawer open (Items + Save | Collection | Map)
+
+    ov[1] = st::kOverlayCollection;
+    CHECK(st::is_in_game_menu_open(ov, 18, 0));  // Collection subscreen open
+
+    ov[1] = 5u;
+    CHECK(st::is_in_game_menu_open(ov, 18, 0));  // Map open
+
+    ov[1] = 4u;
+    CHECK(st::is_in_game_menu_open(ov, 18, 1));  // Pause / Save & Quit ("Continue / Save & Quit")
+
+    ov[4] = 23u;
+    CHECK(!st::is_in_game_menu_open(ov, 18, 1)); // Ignored outside Adventure mode (Title / File Select)
+
+    ov[4] = st::kOverlayAdventure;
+    auto pause_peek = [](uint32_t addr) -> uint32_t {
+        if (addr == st::kAddrGameModeManager) return 0x02120000u;
+        if (addr == 0x02120000u + 0x15Cu) return 0x02140000u;
+        if (addr == 0x02140000u) return 1u;
+        return 0u;
+    };
+    CHECK(st::read_in_game_menu_open(ov, 18, pause_peek));
+
+    auto closed_peek = [](uint32_t addr) -> uint32_t {
+        if (addr == st::kAddrGameModeManager) return 0x02120000u;
+        if (addr == 0x02120000u + 0x15Cu) return 0x02140000u;
+        return 0u;
+    };
+    CHECK(!st::read_in_game_menu_open(ov, 18, closed_peek));
+}
+
 int main() {
+    test_in_game_menu_state();
     test_aim_profiles();
     test_strip();
     test_select_dpad();

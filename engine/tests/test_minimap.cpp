@@ -182,8 +182,94 @@ static void test_nudged() {
     CHECK(minimap::nudged(p, 0, 0, 0, 1.0f, kW, kH, kAspect) == p);
 }
 
+static void test_default_right() {
+    const Rect dl = minimap::default_rect(kW, kH, kAspect, false);
+    const Rect dr = minimap::default_rect(kW, kH, kAspect, true);
+    CHECK(close_to(dr.w, dl.w) && close_to(dr.h, dl.h) && close_to(dr.y, dl.y));
+    CHECK(close_to(dr.x, kW - kH * minimap::kMargin - dr.w));
+
+    MapPlace right_default;
+    right_default.side = 1;  // custom = false -> right-side default
+    const Rect r = minimap::rect(right_default, kW, kH, kAspect);
+    CHECK(close_to(r.x, dr.x) && close_to(r.y, dr.y) && close_to(r.w, dr.w) && close_to(r.h, dr.h));
+}
+
+static void test_expanded_rect() {
+    // Switch 1280x720: 4:3 DS top screen expands to centered 960x720.
+    const Rect r43 = minimap::expanded_rect(1280, 720, kAspect);
+    CHECK(close_to(r43.x, 160.0f) && close_to(r43.y, 0.0f) && close_to(r43.w, 960.0f) && close_to(r43.h, 720.0f));
+    // Widescreen 16:9 screen expands edge-to-edge on 1280x720.
+    const Rect r169 = minimap::expanded_rect(1280, 720, 16.0f / 9.0f);
+    CHECK(close_to(r169.x, 0.0f) && close_to(r169.y, 0.0f) && close_to(r169.w, 1280.0f) && close_to(r169.h, 720.0f));
+    // Tall/portrait window: fits full width, centred vertically.
+    const Rect rtall = minimap::expanded_rect(800, 1200, kAspect);
+    CHECK(close_to(rtall.x, 0.0f) && close_to(rtall.y, 300.0f) && close_to(rtall.w, 800.0f) && close_to(rtall.h, 600.0f));
+    const Rect empty = minimap::expanded_rect(0, 720, kAspect);
+    CHECK(empty.w == 0.0f && empty.h == 0.0f);
+}
+
+static void test_minimap_ui() {
+    constexpr float swW = 1280, swH = 720;
+    MapPlace place;
+    const Rect hit = minimap::rect(place, swW, swH, kAspect);
+    MinimapUi ui;
+    MapAction act = MapAction::None;
+
+    // 1. Clicking outside minimap while collapsed is ignored (passes through to game).
+    CHECK(!ui.on_down(MinimapUi::Pointer::Mouse, swW / 2, swH / 2, hit, place, swW, swH, kAspect));
+    CHECK(!ui.expanded && !ui.capturing() && !ui.blocking_mouse());
+
+    // 2. Clicking on minimap expands it on release; mouse stays blocked during press.
+    CHECK(ui.on_down(MinimapUi::Pointer::Mouse, hit.x + hit.w / 2, hit.y + hit.h / 2, hit, place, swW, swH, kAspect));
+    CHECK(ui.capturing() && ui.blocking_mouse() && !ui.expanded);
+    act = ui.on_up(MinimapUi::Pointer::Mouse, false, place, false);
+    CHECK(act == MapAction::Swap && ui.expanded && ui.blocking_mouse() && !place.custom);
+
+    // 3. Clicking anywhere while expanded collapses immediately, suppressing stylus until release.
+    CHECK(ui.on_down(MinimapUi::Pointer::Mouse, 40, 40, hit, place, swW, swH, kAspect));
+    CHECK(!ui.expanded && ui.blocking_mouse());
+    CHECK(ui.step(true, 40, 40, false, 0, 0, place, swW, swH, kAspect, false) == MapAction::None);
+    CHECK(ui.blocking_mouse());
+    act = ui.on_up(MinimapUi::Pointer::Mouse, false, place, false);
+    CHECK(!ui.blocking_mouse());
+
+    // 4. Tapping near corner without dragging expands rather than misfiring Resize/Commit.
+    CHECK(ui.on_down(MinimapUi::Pointer::Mouse, hit.x + hit.w - 2, hit.y + hit.h - 2, hit, place, swW, swH, kAspect));
+    act = ui.on_up(MinimapUi::Pointer::Mouse, false, place, false);
+    CHECK(act == MapAction::Swap && ui.expanded && !place.custom);
+    ui.collapse();
+
+    // 5. Finger tap tolerates small thumb jitter (< 0.025*720 = 18px) and collapses cleanly via finger tap anywhere.
+    const float fx = hit.x + hit.w / 2, fy = hit.y + hit.h / 2;
+    CHECK(ui.on_down(MinimapUi::Pointer::Finger, fx, fy, hit, place, swW, swH, kAspect));
+    CHECK(ui.capturing() && ui.blocking_finger() && !ui.blocking_mouse());
+    CHECK(ui.step(false, 0, 0, true, fx + 12, fy, place, swW, swH, kAspect, false) == MapAction::None);
+    act = ui.on_up(MinimapUi::Pointer::Finger, false, place, false);
+    CHECK(act == MapAction::Swap && ui.expanded && ui.blocking_finger());
+    // Finger down in black bar collapses immediately and holds DS touch blocked until release.
+    CHECK(ui.on_down(MinimapUi::Pointer::Finger, 10, 10, hit, place, swW, swH, kAspect));
+    CHECK(!ui.expanded && ui.blocking_finger());
+    act = ui.on_up(MinimapUi::Pointer::Finger, false, place, false);
+    CHECK(!ui.blocking_finger());
+
+    // 6. Finger drag past threshold moves minimap without expanding.
+    CHECK(ui.on_down(MinimapUi::Pointer::Finger, fx, fy, hit, place, swW, swH, kAspect));
+    ui.on_motion(MinimapUi::Pointer::Finger, fx + 120, fy - 80, place, swW, swH, kAspect);
+    act = ui.on_up(MinimapUi::Pointer::Finger, false, place, false);
+    CHECK(act == MapAction::Commit && !ui.expanded && place.custom);
+
+    // 7. Clicking minimap during edit mode does not expand.
+    place = MapPlace{};
+    CHECK(ui.on_down(MinimapUi::Pointer::Mouse, fx, fy, hit, place, swW, swH, kAspect));
+    act = ui.on_up(MinimapUi::Pointer::Mouse, false, place, true);
+    CHECK(act == MapAction::Swap && !ui.expanded);
+}
+
 int main() {
     test_default();
+    test_default_right();
+    test_expanded_rect();
+    test_minimap_ui();
     test_custom_place();
     test_clamp();
     test_moved_side();

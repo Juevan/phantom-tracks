@@ -6,6 +6,7 @@
 #include "ntr/runtime.hpp"
 #include "ph_actions.hpp"
 #include "ph_aim.hpp"
+#include "ph_menu_state.hpp"
 
 static int failures = 0;
 #define CHECK(cond)                                                                       \
@@ -210,7 +211,44 @@ static void test_aim_profiles() {
         CHECK(ph::aim::profile_of(other) == AimProfile::None);
 }
 
+// In-game Menu bar, Items/Collection, Map, and Pause/Save subscreens hide the floating minimap in Adventure mode.
+static void test_in_game_menu_state() {
+    CHECK(!ph::is_in_game_menu_open(0, 1, 0, false));    // Title screen / non-Adventure
+    CHECK(!ph::is_in_game_menu_open(2, 1, 0, false));    // Normal field exploration
+    CHECK(ph::is_in_game_menu_open(2, 1, 0, true));      // Bottom Menu bar open (< Save | Items | Map)
+    CHECK(ph::is_in_game_menu_open(2, 20, 0, false));    // Inventory / Items
+    CHECK(ph::is_in_game_menu_open(2, 21, 0, false));    // Collection
+    CHECK(ph::is_in_game_menu_open(2, 46, 0, false));    // Save / Pause subscreen
+    CHECK(ph::is_in_game_menu_open(2, 4, 1, false));     // Map / Sea Chart active
+
+    const ntr::HudMove closed_moves[] = {{0, 160, 56, 192, -43}, {0, -1, 36, 15, -43}};
+    const ntr::HudMove open_moves[]   = {{0, 160, 256, 194, -43}, {0, -1, 36, 15, -43}};
+    const ntr::HudMove pickup_moves[] = {{0, 140, 145, 192, -43}};
+    CHECK(!ph::has_menu_bar_hud(closed_moves, 2));
+    CHECK(!ph::has_menu_bar_hud(pickup_moves, 1));
+    CHECK(ph::has_menu_bar_hud(open_moves, 2));
+
+    auto open_hm_peek = [](uint32_t addr) -> uint32_t {
+        if (addr == ph::kAddrGameModeId) return ph::kGameModeAdventure;
+        if (addr == ph::kAddrSubMode) return 1u;
+        if (addr == ph::kAddrHudMenuPtr) return 0x021B291Cu;
+        return 0u;
+    };
+    CHECK(!ph::read_in_game_menu_open(open_hm_peek, closed_moves, 2));
+    CHECK(ph::read_in_game_menu_open(open_hm_peek, open_moves, 2));
+
+    auto map_peek = [](uint32_t addr) -> uint32_t {
+        if (addr == ph::kAddrGameModeId) return ph::kGameModeAdventure;
+        if (addr == ph::kAddrSubMode) return 4u;
+        if (addr == ph::kAddrHudMenuPtr) return 0x021B291Cu;
+        if (addr == 0x021B291Cu) return 0x00010000u;
+        return 0u;
+    };
+    CHECK(ph::read_in_game_menu_open(map_peek, closed_moves, 2));
+}
+
 int main() {
+    test_in_game_menu_state();
     test_aim_profiles();
     test_strip();
     test_pointer_visible();

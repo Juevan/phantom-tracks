@@ -96,6 +96,7 @@
 #include "choice_select.hpp"
 #include "vehicle_input.hpp"
 #include "st_actions.hpp"
+#include "st_menu_state.hpp"
 #include "item_aim.hpp"
 #include "st_aim.hpp"
 #include "menu.hpp"
@@ -638,6 +639,7 @@ struct Shared {
     std::atomic<bool> gpu_failed{false};  // the GPU renderer could not start
     std::atomic<bool> compute_failed{false};  // the compute renderer was asked for and cannot run (the OpenGL one does)
     std::atomic<int> gl_display{0};       // 1: the game thread draws with OpenGL; -1: it cannot (phone fallback)
+    std::atomic<bool> in_game_menu{false};  // ST in-game menu drawer / pause / subscreen open (hides minimap)
     std::atomic<bool> shot_request{false};
     fs::path shot_dir;
 
@@ -850,6 +852,9 @@ public:
         uint32_t loaded[st::actions::kOverlaySlots];
         for (int i = 0; i < st::actions::kOverlaySlots; i++)
             loaded[i] = rt_->peek32(st::addresses().overlay_manager + 4u * uint32_t(i));
+        const bool menu_open_now = st::read_in_game_menu_open(
+            loaded, st::actions::kOverlaySlots, [this](uint32_t a) { return rt_->peek32(a); });
+        if (menu_open_now != s_.in_game_menu.load(std::memory_order_relaxed)) s_.in_game_menu.store(menu_open_now);
         const ntr::AimCtx actx = st::aim::context([this](uint32_t a) { return rt_->peek32(a); }, held,
                                                   pad_play && link_free, loaded, st::actions::kOverlaySlots);
         const bool aiming = item && mode != 2 && s_.aim_mode.load() == 0 && ntr::ItemAim::supports(actx.profile);
@@ -1435,84 +1440,94 @@ private:
         }
         gl_->begin(w, h);
         const float ui = std::max(1.0f, SDL_GetWindowDisplayScale(window_));
-        if (v.top_shown) {
-            gl_->screen(frame, 0, v.top, view.smooth, extra > 0, layer_held(0));
-            const bool hud_top = extra > 0 && frame.wide_layer == 0;
-            gl_->draw_hd_text(0, v.top, layer_wide(0) ? extra : 0, hud_top ? frame_hud.data() : nullptr,
-                              hud_top ? frame_hud_count : 0);
-        }
-        if (v.bottom_shown) {
-            gl_->screen(frame, 1, v.bottom, view.smooth, extra > 0, layer_held(1),
-                        flute_single ? ntr::kFluteCropV0 : 0.0f, 1.0f);
-            const bool hud_bot = extra > 0 && frame.wide_layer == 1;
-            if (!flute_single) {
-                gl_->draw_hd_text(1, v.bottom, layer_wide(1) ? extra : 0, hud_bot ? frame_hud.data() : nullptr,
-                                  hud_bot ? frame_hud_count : 0);
-            } else {  // (the flute's view shows the screen's lower part: its text placed on the whole screen, clipped)
-                const float px = v.bottom.h / float(192 - ntr::kFluteCropY);  // (one DS line, in pixels)
-                const ntr::Rect whole{v.bottom.x, v.bottom.y - float(ntr::kFluteCropY) * px, v.bottom.w, 192.0f * px};
-                gl_->draw_hd_text(1, whole, layer_wide(1) ? extra : 0, hud_bot ? frame_hud.data() : nullptr,
-                                  hud_bot ? frame_hud_count : 0, &v.bottom);
-            }
-            if (!v.top_shown && view.subtitles) {
-                gl_->draw_top_subtitles_on_bottom(v.bottom, layer_wide(1) ? extra : 0, ui);
-            }
-            if (!flute_single)
-                draw_pointer(v.bottom, layer_wide(1) ? extra : 0, hud_bot ? frame_hud.data() : nullptr,
-                             hud_bot ? frame_hud_count : 0);
-        }
-        // The minimap: the screen not shown, small, where the phone's pad put it (ntr::pad::map_*), like a game's
-        // corner map. The same picture as that screen would show, kept to its own shape inside the rectangle.
-        // (Hidden while the game shows no HUD for half a second: cutscenes. DsPad hides its frame too. But Spirit Tracks
-        // slides its Menu button away while Link moves, so while the player moves him, by the stick, the D-pad or the
-        // touch screen, and for a second after, a missing HUD is not a cutscene: the minimap stayed hidden while running.)
-        // (A touch counts only when held a quarter second, as when the stylus walks Link: a tap that moves a cutscene's
-        // text on does not bring the minimap back.)
         map_touch_frames_ = s_.touching.load() ? std::min(map_touch_frames_ + 1, 1000) : 0;
         const bool moving = map_touch_frames_ >= 15 || std::abs(s_.stick_x.load()) > 150 || std::abs(s_.stick_y.load()) > 150 ||
                             (s_.held.load() & (ntr::KeyUp | ntr::KeyDown | ntr::KeyLeft | ntr::KeyRight)) != 0;
         map_input_quiet_ = moving ? 0 : std::min(map_input_quiet_ + 1, 1000);
         // (PC: the edit mode keeps it shown, map_hot 2: it cannot vanish while it is moved. The phone never sets it.)
-        const bool map_editing = ntr::pad::map_hot.load() == 2;
-        const bool map_off = frame.hud_absent >= 30 && map_input_quiet_ >= 60 && !map_editing;
-        ntr::pad::map_hidden.store(map_off || dual_3d_ || two_displays || flute_single);  // (two displays: each shows its screen)  // (two-screen 3D: both screens are shown, joined)
-        if (!flute_single && v.top_shown != v.bottom_shown && !two_displays && ntr::pad::map_w.load() > 0 && ntr::pad::map_h.load() > 0 && !map_off) {
+        const int map_hot = ntr::pad::map_hot.load();
+        const int mw = ntr::pad::map_w.load(), mh = ntr::pad::map_h.load();
+        const bool map_editing = map_hot == 2;
+        const bool map_off = ((frame.hud_absent >= 30 && map_input_quiet_ >= 60) || s_.in_game_menu.load()) && !map_editing;
+        ntr::pad::map_hidden.store(map_off || dual_3d_ || two_displays || flute_single);
+        const bool map_visible = !flute_single && v.top_shown != v.bottom_shown && !two_displays && mw > 0 && mh > 0 && !map_off;
+        const bool map_expanded = map_visible && !map_editing && ntr::pad::map_expanded.load();
+        ntr::Rect expanded_pic;
+        if (!map_expanded) {
+            if (v.top_shown) {
+                gl_->screen(frame, 0, v.top, view.smooth, extra > 0, layer_held(0));
+                const bool hud_top = extra > 0 && frame.wide_layer == 0;
+                gl_->draw_hd_text(0, v.top, layer_wide(0) ? extra : 0, hud_top ? frame_hud.data() : nullptr,
+                                  hud_top ? frame_hud_count : 0);
+            }
+            if (v.bottom_shown) {
+                gl_->screen(frame, 1, v.bottom, view.smooth, extra > 0, layer_held(1),
+                            flute_single ? ntr::kFluteCropV0 : 0.0f, 1.0f);
+                const bool hud_bot = extra > 0 && frame.wide_layer == 1;
+                if (!flute_single) {
+                    gl_->draw_hd_text(1, v.bottom, layer_wide(1) ? extra : 0, hud_bot ? frame_hud.data() : nullptr,
+                                      hud_bot ? frame_hud_count : 0);
+                } else {  // (the flute's view shows the screen's lower part: its text placed on the whole screen, clipped)
+                    const float px = v.bottom.h / float(192 - ntr::kFluteCropY);  // (one DS line, in pixels)
+                    const ntr::Rect whole{v.bottom.x, v.bottom.y - float(ntr::kFluteCropY) * px, v.bottom.w, 192.0f * px};
+                    gl_->draw_hd_text(1, whole, layer_wide(1) ? extra : 0, hud_bot ? frame_hud.data() : nullptr,
+                                      hud_bot ? frame_hud_count : 0, &v.bottom);
+                }
+                if (!v.top_shown && view.subtitles) {
+                    gl_->draw_top_subtitles_on_bottom(v.bottom, layer_wide(1) ? extra : 0, ui);
+                }
+                if (!flute_single)
+                    draw_pointer(v.bottom, layer_wide(1) ? extra : 0, hud_bot ? frame_hud.data() : nullptr,
+                                 hud_bot ? frame_hud_count : 0);
+            }
+        }
+        // The minimap: the screen not shown, small in a corner, or expanded fullscreen when clicked/tapped until
+        // clicked/tapped anywhere.
+        if (map_visible) {
             const int layer = v.top_shown ? 1 : 0;
             const int layer_extra = layer_wide(layer) ? extra : 0;
             const float aspect = (256.0f + 2.0f * float(layer_extra)) / 192.0f;
-            const float bx = float(ntr::pad::map_x.load()), by = float(ntr::pad::map_y.load());
-            const float bw = float(ntr::pad::map_w.load()), bh = float(ntr::pad::map_h.load());
-            ntr::Rect r{bx, by, bw, bh};
-            if (bw / bh > aspect) r.w = bh * aspect, r.x = bx;  // (anchored to the corner it sits in: left and bottom)
-            else r.h = bw / aspect, r.y = by + bh - r.h;
-            // A text box under it (dialogue, a choice): the minimap goes up, just above the highest such box.
-            // (Not in the PC's edit mode: it stays where it is being put.)
-            if (map_editing) ntr::pad::map_dy.store(0);
-            else {
-                const ntr::Rect& main_r = v.top_shown ? v.top : v.bottom;
-                const int main_layer = v.top_shown ? 0 : 1;
-                const int main_extra = layer_wide(main_layer) ? extra : 0;
-                const float mx = main_r.w / (256.0f + 2.0f * float(main_extra)), my = main_r.h / 192.0f;
-                std::vector<st::TextBox> boxes;
-                st::text_boxes(main_layer, boxes);
-                float bottom = r.y + r.h;
-                for (const st::TextBox& b : boxes) {
-                    const float x0 = main_r.x + (b.x0 + float(main_extra)) * mx, x1 = main_r.x + (b.x1 + float(main_extra)) * mx;
-                    const float y0 = main_r.y + b.y0 * my, y1 = main_r.y + b.y1 * my;
-                    if (x0 < r.x + r.w && x1 > r.x && y0 < bottom && y1 > r.y) bottom = std::min(bottom, y0 - 6.0f);
+            ntr::Rect r;
+            if (map_expanded) {
+                r = ntr::minimap::expanded_rect(float(w), float(h), aspect);
+                expanded_pic = r;
+                ntr::pad::map_dy.store(0);
+            } else {
+                const float bx = float(ntr::pad::map_x.load()), by = float(ntr::pad::map_y.load());
+                const float bw = float(mw), bh = float(mh);
+                r = {bx, by, bw, bh};
+                if (bw / bh > aspect) r.w = bh * aspect, r.x = bx;  // (anchored to the corner it sits in: left and bottom)
+                else r.h = bw / aspect, r.y = by + bh - r.h;
+                // A text box under it (dialogue, a choice): the minimap goes up, just above the highest such box.
+                // (Not in the PC's edit mode: it stays where it is being put.)
+                if (map_editing) ntr::pad::map_dy.store(0);
+                else {
+                    const ntr::Rect& main_r = v.top_shown ? v.top : v.bottom;
+                    const int main_layer = v.top_shown ? 0 : 1;
+                    const int main_extra = layer_wide(main_layer) ? extra : 0;
+                    const float mx = main_r.w / (256.0f + 2.0f * float(main_extra)), my = main_r.h / 192.0f;
+                    std::vector<st::TextBox> boxes;
+                    st::text_boxes(main_layer, boxes);
+                    float bottom = r.y + r.h;
+                    for (const st::TextBox& b : boxes) {
+                        const float x0 = main_r.x + (b.x0 + float(main_extra)) * mx, x1 = main_r.x + (b.x1 + float(main_extra)) * mx;
+                        const float y0 = main_r.y + b.y0 * my, y1 = main_r.y + b.y1 * my;
+                        if (x0 < r.x + r.w && x1 > r.x && y0 < bottom && y1 > r.y) bottom = std::min(bottom, y0 - 6.0f);
+                    }
+                    const float dy = std::min(0.0f, std::max(bottom - r.h, 0.0f) - r.y);
+                    r.y += dy;
+                    ntr::pad::map_dy.store(int(std::lround(dy)));
                 }
-                const float dy = std::min(0.0f, std::max(bottom - r.h, 0.0f) - r.y);
-                r.y += dy;
-                ntr::pad::map_dy.store(int(std::lround(dy)));
             }
             gl_->screen(frame, layer, r, view.smooth, extra > 0, layer_held(layer));
             const bool hud = layer_extra && layer == frame.wide_layer;
             // (Not the top screen's text when it is already shown as subtitles: drawn twice, at two sizes, the HD
             // font's atlas would be rebuilt every frame.)
-            if (!(view.subtitles && layer == 0))
+            if (map_expanded || !(view.subtitles && layer == 0))
                 gl_->draw_hd_text(layer, r, layer_extra, hud ? frame_hud.data() : nullptr, hud ? frame_hud_count : 0);
 #ifndef __ANDROID__
-            ntr::minimap_frame(*gl_, r, ntr::pad::map_hot.load(), float(w), float(h), ui);  // (the phone's pad draws its own)
+            if (!map_expanded)
+                ntr::minimap_frame(*gl_, r, map_hot, float(w), float(h), ui);  // (the phone's pad draws its own)
 #endif
         }
         // Frames per second: the game's frames shown, counted over a second.
@@ -1527,8 +1542,8 @@ private:
             char text[16];
             std::snprintf(text, sizeof text, "%d.%d", ntr::pad::game_fps10.load() / 10, ntr::pad::game_fps10.load() % 10);
             // In a corner of the picture (not of the window: on the phone its bars hold the controls).
-            ntr::Rect pic = v.top_shown ? v.top : v.bottom;
-            if (v.top_shown && v.bottom_shown) {
+            ntr::Rect pic = expanded_pic.w > 0 ? expanded_pic : (v.top_shown ? v.top : v.bottom);
+            if (expanded_pic.w <= 0 && v.top_shown && v.bottom_shown) {
                 const float x1 = std::max(v.top.x + v.top.w, v.bottom.x + v.bottom.w);
                 const float y1 = std::max(v.top.y + v.top.h, v.bottom.y + v.bottom.h);
                 pic.x = std::min(v.top.x, v.bottom.x), pic.y = std::min(v.top.y, v.bottom.y);
@@ -2875,9 +2890,8 @@ int main(int argc, char** argv) {
 #endif
 #ifndef __ANDROID__
     ntr::Menu menu;
-    // The minimap (minimap.hpp): the mouse on it, and its edit mode (the menu's "Move and resize minimap"), which holds
-    // the game's input back as the open menu does.
-    ntr::MapMouse map_mouse;
+    // The minimap (minimap.hpp): corner placement, fullscreen expand on tap/click, and edit mode.
+    ntr::MinimapUi map_ui;
     bool map_edit = false;
     ntr::MapPlace map_before;        // the place when the edit mode began (B puts it back)
     ntr::Rect map_hit;               // where it is shown, window pixels (empty: not shown)
@@ -2885,7 +2899,8 @@ int main(int argc, char** argv) {
     uint32_t map_hold_back = 0;      // DS buttons held when the edit mode ended: the game gets them once let go
     uint64_t map_tick = 0;
 #endif
-    bool map_capture = false;  // a left press began on the minimap (PC): the game's touch screen does not get it
+    bool map_block_mouse = false;    // minimap capture/expand suppression for DS mouse stylus
+    bool map_block_finger = false;   // minimap capture/expand suppression for DS finger stylus
     bool menu_open = false;
     // Sends the settings (and the menu) to the game thread; `video`: the renderer changed too.
     auto publish = [&](bool video) {
@@ -2987,6 +3002,7 @@ int main(int argc, char** argv) {
         settings.minimap = ms.minimap;
         if (r == ntr::MenuResult::MinimapEdit && settings.minimap && settings.layout != Layout::Both) {
             menu.open = false;  // (back to the game, held, the minimap lit: minimap_draw.hpp)
+            map_ui.collapse();
             map_before = settings.map_place;
             map_edit = true;
             ntr::pad::map_hot = 2;
@@ -3080,16 +3096,12 @@ int main(int argc, char** argv) {
     // The minimap's edit mode ends: kept (A: saved) or not (B: back where it was). The buttons then held are held back.
     auto map_edit_end = [&](bool keep) {
         if (!map_edit) return;
-        if (map_capture) map_mouse.up(), map_capture = false;
+        map_ui.end_edit();
         if (!keep) settings.map_place = map_before;
         map_edit = false;
         map_hold_back = ~0u;
         ntr::pad::map_hot = 0;
         if (keep && !testing) save_settings(settings_path, settings);
-        publish(false);
-    };
-    auto map_swap = [&] {  // a click on the minimap: the screens swap, as L3 and Tab do (it never shows in Both)
-        settings.layout = settings.layout == Layout::Top ? Layout::Bottom : Layout::Top;
         publish(false);
     };
 #endif
@@ -3130,11 +3142,35 @@ int main(int argc, char** argv) {
                 case SDL_EVENT_FINGER_MOTION:
                 case SDL_EVENT_FINGER_UP:
                 case SDL_EVENT_FINGER_CANCELED: {
-                    if (e.type == SDL_EVENT_FINGER_DOWN && !finger_down) finger = e.tfinger.fingerID, finger_down = true;
+                    const bool pressed_here = e.type == SDL_EVENT_FINGER_DOWN && !finger_down;
+                    if (pressed_here) finger = e.tfinger.fingerID, finger_down = true;
                     if (!finger_down || e.tfinger.fingerID != finger) break;
                     finger_x = e.tfinger.x * float(win_pw);
                     finger_y = e.tfinger.y * float(win_ph);
-                    if (e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) finger_down = false;
+                    if (e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) {
+                        finger_down = false;
+#ifndef __ANDROID__
+                        if (!testing) {
+                            const ntr::MapAction a = map_ui.on_up(
+                                ntr::MinimapUi::Pointer::Finger, e.type == SDL_EVENT_FINGER_CANCELED,
+                                settings.map_place, map_edit);
+                            if (a == ntr::MapAction::Commit && !map_edit) save_settings(settings_path, settings);
+                            map_block_finger = map_ui.blocking_finger();
+                        }
+#endif
+                    }
+#ifndef __ANDROID__
+                    else if (!testing && !menu.open) {
+                        if (pressed_here) {
+                            map_ui.on_down(ntr::MinimapUi::Pointer::Finger, finger_x, finger_y, map_hit,
+                                           settings.map_place, float(win_pw), float(win_ph), map_aspect);
+                        } else if (e.type == SDL_EVENT_FINGER_MOTION) {
+                            map_ui.on_motion(ntr::MinimapUi::Pointer::Finger, finger_x, finger_y,
+                                             settings.map_place, float(win_pw), float(win_ph), map_aspect);
+                        }
+                        map_block_finger = map_ui.blocking_finger();
+                    }
+#endif
                     break;
                 }
                 case SDL_EVENT_GAMEPAD_ADDED:
@@ -3177,6 +3213,7 @@ int main(int argc, char** argv) {
                         // (Start first, then Select: Start alone already closed the menu - the chord is the same press)
                         if (!menu.open && SDL_GetTicks() - start_closed_menu_at < 500) break;
                         menu.open = !menu.open;
+                        if (menu.open) map_ui.hide(settings.map_place);
                         if (!menu.open) hold_back_start = true;
                         publish(false);
                         break;
@@ -3211,6 +3248,7 @@ int main(int argc, char** argv) {
                         SDL_GetGamepadButton(event_pad, SDL_GAMEPAD_BUTTON_LEFT_STICK)) {
                         const bool to_both = l3_before == Layout::Both;
                         settings.layout = l3_before, l3_swapped = false;
+                        map_ui.collapse();
                         publish(settings.wide && to_both);
                     }
                     if (b == SDL_GAMEPAD_BUTTON_LEFT_STICK && !testing) {  // L3: swap the screen shown (issue #28)
@@ -3219,11 +3257,15 @@ int main(int argc, char** argv) {
                         l3_before = settings.layout, l3_swapped = true;
                         const bool was_both = settings.layout == Layout::Both;
                         settings.layout = settings.layout == Layout::Top ? Layout::Bottom : Layout::Top;
+                        map_ui.collapse();
                         publish(settings.wide && was_both);
                         break;
                     }
                     // Start: also a tap on the game's Menu button, which is on the touch screen (issue #24).
-                    if (ds == ntr::kDsStart && !testing) menu_tap = 6;
+                    if (ds == ntr::kDsStart && !testing) {
+                        menu_tap = 6;
+                        map_ui.collapse();
+                    }
 #else
                     // The phone, as on PC: Start also taps the game's Menu button (not with Select held: that is the
                     // app's menu, GameActivity.java).
@@ -3239,22 +3281,42 @@ int main(int argc, char** argv) {
 #ifndef __ANDROID__
                 case SDL_EVENT_MOUSE_BUTTON_DOWN:
                     if (testing) break;  // (a test run's input is its script's alone)
+#ifdef SDL_TOUCH_MOUSEID
+                    if (e.button.which == SDL_TOUCH_MOUSEID) break;
+#endif
                     if (menu.open && e.button.button == SDL_BUTTON_LEFT) {
                         ntr::MenuState ms = menu_state();
                         menu_done(ms, menu.click(e.button.x * density, e.button.y * density, float(win_pw), float(win_ph),
                                                  ui, ms));
-                    } else if (!menu.open && e.button.button == SDL_BUTTON_LEFT && !map_capture) {  // on the minimap?
-                        map_capture = map_mouse.down(e.button.x * density, e.button.y * density, map_hit,
-                                                     settings.map_place, float(win_pw), float(win_ph), map_aspect);
+#ifndef __SWITCH__
+                    } else if (!menu.open && e.button.button == SDL_BUTTON_LEFT && !finger_down) {  // expand/collapse or minimap drag
+                        map_ui.on_down(ntr::MinimapUi::Pointer::Mouse, e.button.x * density, e.button.y * density,
+                                       map_hit, settings.map_place, float(win_pw), float(win_ph), map_aspect);
+                        map_block_mouse = map_ui.blocking_mouse();
+#endif
                     }
                     break;
+#ifndef __SWITCH__
+                case SDL_EVENT_MOUSE_BUTTON_UP:
+                    if (testing) break;
+#ifdef SDL_TOUCH_MOUSEID
+                    if (e.button.which == SDL_TOUCH_MOUSEID) break;
+#endif
+                    if (!menu.open && e.button.button == SDL_BUTTON_LEFT) {
+                        const ntr::MapAction a =
+                            map_ui.on_up(ntr::MinimapUi::Pointer::Mouse, false, settings.map_place, map_edit);
+                        if (a == ntr::MapAction::Commit && !map_edit) save_settings(settings_path, settings);
+                        map_block_mouse = map_ui.blocking_mouse();
+                    }
+                    break;
+#endif
                 case SDL_EVENT_MOUSE_WHEEL:
                     if (testing) break;
                     if (menu.open && (menu.page == 0 || menu.page == 2)) {
                         ntr::MenuState ms = menu_state();
                         menu.wheel(e.wheel.y, ms);
                         publish(false);
-                    } else if (!menu.open && map_hit.contains(e.wheel.mouse_x * density, e.wheel.mouse_y * density)) {
+                    } else if (!menu.open && !map_ui.expanded && map_hit.contains(e.wheel.mouse_x * density, e.wheel.mouse_y * density)) {
                         const float y = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
                         settings.map_place = ntr::minimap::scaled(settings.map_place, std::pow(1.08f, y), float(win_pw),
                                                                   float(win_ph), map_aspect);
@@ -3288,6 +3350,7 @@ int main(int argc, char** argv) {
                     }
                     if (k == SDL_SCANCODE_F1 || k == SDL_SCANCODE_ESCAPE) {
                         menu.open = true;
+                        map_ui.hide(settings.map_place);
                         publish(false);
                         break;
                     }
@@ -3299,9 +3362,11 @@ int main(int argc, char** argv) {
                     } else if (k == SDL_SCANCODE_TAB) {  // swap the screen shown
                         const bool was_both = settings.layout == Layout::Both;
                         settings.layout = settings.layout == Layout::Bottom ? Layout::Top : Layout::Bottom;
+                        map_ui.collapse();
                         layout_video = settings.wide && was_both;
                     } else if (k == SDL_SCANCODE_F2) {  // both screens, stacked
                         settings.layout = settings.layout == Layout::Both ? Layout::Bottom : Layout::Both;
+                        map_ui.collapse();
                         layout_video = settings.wide;
                     } else if (k == SDL_SCANCODE_F3) {  // sharp pixels / smooth
                         settings.smooth = !settings.smooth;
@@ -3311,6 +3376,7 @@ int main(int argc, char** argv) {
 #ifndef __ANDROID__
                     } else if (k == SDL_SCANCODE_F6) {  // the minimap on / off
                         settings.minimap = !settings.minimap;
+                        map_ui.collapse();
                         shared.say(settings.minimap ? "Minimap on (F6)" : "Minimap off (F6)");
                         save_settings(settings_path, settings);
 #endif
@@ -3440,6 +3506,9 @@ int main(int argc, char** argv) {
         if (const int want = ntr::pad::show.exchange(-1); want >= 0 && want <= 2) {
             const bool was_both = settings.layout == Layout::Both;
             settings.layout = Layout(want);
+#ifndef __ANDROID__
+            map_ui.collapse();
+#endif
             changed = true;
             if (settings.wide && was_both != (settings.layout == Layout::Both)) video = true;
         }
@@ -3584,9 +3653,9 @@ int main(int argc, char** argv) {
         if (changed) publish(video);
 
 #ifndef __ANDROID__
-        // The minimap (minimap.hpp): the screen not shown, small, where the player put it. Its rectangle goes to the
-        // game thread, which draws it (ntr::pad::map_*, as the phone's pad does). The mouse moves it (a drag), sizes it
-        // (a corner, the wheel) and swaps the screens (a click); the edit mode moves it with a controller or the keys.
+        // The minimap (minimap.hpp): the screen not shown, small in a corner or expanded fullscreen when clicked/tapped
+        // (and collapsed again when clicked/tapped anywhere). Dragging moves it, dragging a corner sizes it, and the
+        // edit mode moves/sizes it with a controller or the keys.
         {
             const Layout shown = settings.layout == Layout::Top && shared.pointer_shown ? Layout::Bottom : settings.layout;
             const bool map_flute = shared.flute_active.load() && ntr::pad::flute_single.load() != 0;  // (no minimap there)
@@ -3595,19 +3664,14 @@ int main(int argc, char** argv) {
             const int extra = settings.wide ? shared.wide_extra.load() : 0, layer = shared.wide_layer.load();
             map_aspect = (256.0f + 2.0f * float(extra > 0 && (layer == 2 || layer == hidden) ? extra : 0)) / 192.0f;
             const float W = float(win_pw), H = float(win_ph);
-            if (!map_on && map_capture) map_mouse.cancel(settings.map_place), map_capture = false;
+            if (!map_on || ntr::pad::map_hidden.load()) map_ui.hide(settings.map_place);
             if (!map_on) map_edit_end(true);
             float px = 0, py = 0;
             const bool left = (SDL_GetMouseState(&px, &py) & SDL_BUTTON_LMASK) != 0;
             px *= density, py *= density;
-            if (map_capture && left) {
-                map_mouse.move(px, py, settings.map_place, W, H, map_aspect);
-            } else if (map_capture) {
-                map_capture = false;
-                const ntr::MapAction a = map_mouse.up();
-                if (a == ntr::MapAction::Swap) map_swap();
-                else if (a == ntr::MapAction::Commit && !map_edit) save_settings(settings_path, settings);
-            }
+            const ntr::MapAction a = map_ui.step(left, px, py, finger_down, finger_x, finger_y, settings.map_place,
+                                                 W, H, map_aspect, map_edit);
+            if (a == ntr::MapAction::Commit && !map_edit) save_settings(settings_path, settings);
             const uint64_t now = SDL_GetTicks();
             const float dt = std::min(0.1f, float(now - map_tick) / 1000.0f);
             map_tick = now;
@@ -3636,20 +3700,23 @@ int main(int argc, char** argv) {
             map_hit = r;
             map_hit.y += float(ntr::pad::map_dy.load());  // (drawn higher: a text box under it)
             if (!map_on || ntr::pad::map_hidden.load()) map_hit = ntr::Rect{};  // (a cutscene: not drawn, not there)
-            const bool over = !menu.open && SDL_GetMouseFocus() == window && map_hit.contains(px, py);
-            ntr::pad::map_hot = map_edit ? 2 : (map_capture || over) ? 1 : 0;
+            const bool over = !menu.open && !map_ui.expanded && SDL_GetMouseFocus() == window && map_hit.contains(px, py);
+            ntr::pad::map_hot = map_edit ? 2 : (!map_ui.expanded && (map_ui.capturing() || over)) ? 1 : 0;
+            ntr::pad::map_expanded.store(map_ui.expanded && map_on && !map_edit && !menu.open);
+            map_block_mouse = map_ui.blocking_mouse();
+            map_block_finger = map_ui.blocking_finger();
         }
 #endif
         // The stylus: the mouse's left button or the finger, where the touch screen is shown. (Not a press that began
-        // on the minimap: that one is the minimap's. With the item-aware aiming on, the mouse is the item's aim and its
-        // buttons the item's - published below - and a finger is still the stylus.)
+        // on the minimap or while collapsing an expanded minimap. With the item-aware aiming on, the mouse is the
+        // item's aim and its buttons the item's - published below - and a finger is still the stylus.)
         float mx = 0, my = 0;
         const SDL_MouseButtonFlags mouse_buttons = SDL_GetMouseState(&mx, &my);
-        const bool mouse_here = !menu_open && !map_capture && SDL_GetMouseFocus() == window;
+        const bool mouse_here = !menu_open && !map_block_mouse && SDL_GetMouseFocus() == window;
         bool down = mouse_here && (mouse_buttons & SDL_BUTTON_LMASK) && !shared.aim_active.load();
         mx *= density, my *= density;  // (window coordinates to pixels)
         const float hover_x = mx, hover_y = my;
-        if (finger_down && !menu_open && !map_capture) down = true, mx = finger_x, my = finger_y;
+        if (finger_down && !menu_open && !map_block_finger) down = true, mx = finger_x, my = finger_y;
         const bool dual_3d = shared.dual_3d.load();
 #ifdef __SWITCH__
         const int wide_extra = settings.wide && !dual_3d ? shared.wide_extra.load() : 0, wide_layer = shared.wide_layer.load();

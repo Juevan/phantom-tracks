@@ -51,6 +51,7 @@ extern std::atomic<int> map_x, map_y, map_w, map_h;
 extern std::atomic<int> map_dy;      // the minimap is drawn this far up from its place (pixels): a text box is under it
 extern std::atomic<bool> map_hidden;  // the game shows no HUD now (a cutscene): the minimap is not drawn
 extern std::atomic<int> map_hot;      // PC: its frame lit (0 idle, 1 the mouse over it or dragging, 2 the edit mode)
+extern std::atomic<bool> map_expanded;  // minimap expanded fullscreen until clicked/tapped anywhere
 
 // Spirit Flute accessibility & single-screen duet layout.
 extern std::atomic<bool> flute_active;  // the game is on the Spirit Flute / Duet screen
